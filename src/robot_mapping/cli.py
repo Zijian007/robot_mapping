@@ -6,8 +6,7 @@ import argparse
 import importlib.metadata
 import json
 import platform
-
-from . import __version__
+from pathlib import Path
 
 
 def entrypoint():
@@ -27,7 +26,6 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="LiDAR mapping algorithm diagnostics. Live sessions are started by an adapter."
     )
-    parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command", required=True)
     doctor = sub.add_parser("doctor", help="Inspect this interpreter without hardware access")
     doctor.add_argument(
@@ -38,7 +36,8 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     report = {
-        "robot_mapping": __version__,
+        # Where the package is imported from: a source checkout (editable) or an installed copy.
+        "robot_mapping_path": str(Path(__file__).resolve().parent),
         "python": platform.python_version(),
         "machine": platform.machine(),
         "hardware_accessed": False,
