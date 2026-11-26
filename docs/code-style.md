@@ -72,7 +72,8 @@ C++ 类型或数组视图。这是后续结构重构的目标；现有代码尚�
 
 1. 运行 check_quality.py。
 2. 按改动影响范围运行当前包的现有测试。
-3. 修改 C++ 后重编扩展：可编辑安装在包根目录执行 `python setup.py build_ext --inplace`，
+3. 修改 C++ 后重编扩展：可编辑安装在包根目录执行 `python setup.py build_ext --inplace`
+   （首次先装 `pyproject.toml` 中 `[build-system]` 列出的构建依赖），
    只替换 `src/` 下的扩展，不改环境中的其他包；依赖或包元数据变化时才重新执行
    `python -m pip install -e '.[dev]'`。重编前停止加载该扩展的进程，
    再运行包含原生路径的测试，确认没有因缺扩展而跳过。

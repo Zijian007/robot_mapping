@@ -18,71 +18,73 @@
 
 ## 安装
 
-要求 Python 3.10+。以下命令均从本仓库根目录执行，`python` 指向实际使用本包的环境。
-已有应用环境时直接使用它；独立使用时可在仓库外创建环境：
+命令都在仓库根目录执行，`python` 指要安装到的环境的解释器。没有环境时先建一个：
 
 ```bash
-python3 -m venv ~/.venvs/robot-dev
-source ~/.venvs/robot-dev/bin/activate
+python3 -m venv ~/.venvs/robot-dev && . ~/.venvs/robot-dev/bin/activate
 ```
 
-### 普通安装
+### 1. 系统依赖
+
+```bash
+sudo apt-get install -y build-essential python3-dev
+```
+
+只用于编译可选的射线扩展；没有编译器时自动使用 Python/NumPy 实现。不需要设备 SDK。
+
+### 2. 安装
 
 ```bash
 python -m pip install .
-python -c "import robot_mapping; print(robot_mapping.__version__)"
 python -m robot_mapping doctor
 ```
 
-| 能力 | 依赖 |
+按需要的能力补装。`doctor` 只检查当前环境，不连接机器人。
+
+| 能力 | 安装 | 检查 |
+|---|---|---|
+| 基础算法、栅格、地图管理 | 已包含 | `doctor` |
+| YAML 配置 | `python -m pip install '.[runtime]'` | — |
+| LIO 与去畸变 | 按 [fastlio2 安装](../fastlio2/README.md#安装) 装进同一环境 | `doctor --native` |
+| 回环 | `python -m pip install --find-links /path/to/loop-wheels '.[loop]' pygicp`，wheel 构建见 [开发指南](docs/development.md#构建回环后端-wheel) | `doctor --loop` |
+
+### 3. 开发
+
+```bash
+python -m pip install -e '.[dev]'          # 需要 YAML 时用 '.[dev,runtime]'
+PYTHON=python bash scripts/run_tests.sh
+```
+
+| 改了什么 | 怎么生效 |
 |---|---|
-| 基础算法、JSON 配置、栅格和地图管理 | NumPy，由基础安装自动安装 |
-| YAML 配置 | `python -m pip install '.[runtime]'` |
-| 默认 LIO 与去畸变 | 另行安装符合接口要求的 FAST-LIO2；也可注入自定义 `LioBackend` |
-| 回环 | `python -m pip install --find-links /path/to/wheels '.[loop]' pygicp` 安装 SciPy、支持 NumPy 2 的 `gtsam==4.2.2+numpy2.1` 和带收敛状态与 GIL 补丁的 FastVGICP；这两个 wheel 由 `scripts/build_loop_backends.sh` 构建 |
+| Python 源码 | 重启调用进程 |
+| C++、头文件、`setup.py` | `python setup.py build_ext --inplace`，再重启调用进程 |
+| 依赖、`pyproject.toml` | 重新执行 `python -m pip install -e '.[dev]'` |
 
-基础安装不自动安装 FAST-LIO2 或 FastVGICP。安装相应后端后，可通过
-`python -m robot_mapping doctor --native` 或 `python -m robot_mapping doctor --loop`
-检查对应能力，不连接机器人。源码构建的可选射线扩展需要 C++17 编译器和 pybind11；
-没有该扩展时使用 Python/NumPy 参考实现。
+`build_ext --inplace` 用当前环境编译，第一次使用前先装构建依赖：`python -m pip install 'setuptools>=68' wheel 'pybind11>=2.11'`。
+重编会替换 `src/robot_mapping/` 下的扩展，先停止正在使用它的进程。没装的可选后端，相应测试会跳过。
 
-### 源码开发
+### 4. 离线 wheel
 
 ```bash
-python -m pip install -e '.[dev]'
+python -m pip wheel --no-deps --wheel-dir dist .                          # 构建
+python -m pip install --no-index --find-links /path/to/wheels robot-mapping   # 安装
 ```
 
-需要 YAML 时使用 `python -m pip install -e '.[dev,runtime]'`。
-可编辑安装直接读取 Python 源码，修改后重启调用进程即可。
-修改 C++、头文件或构建配置后，重新执行安装命令并重启进程；依赖或包元数据变化也需重装。
+- wheel 只能装到 Python 版本、CPU 架构和系统都相同的机器；不含 FAST-LIO2 和回环后端，需另行提供。
+- `/path/to/wheels` 里要备齐所有依赖的 wheel。同版本覆盖安装加 `--force-reinstall --no-deps`。
+- 构建机没有网络时，先装好 setuptools、wheel、pybind11，再加 `--no-build-isolation`。
 
-### wheel 构建与安装
-
-```bash
-python -m pip wheel --no-deps --wheel-dir dist .
-python -m pip install /path/to/wheels/robot_mapping-*.whl
-```
-
-安装目录只保留待安装的一个目标 wheel。包含原生扩展的 wheel 需匹配 Python ABI、CPU 架构及系统平台。
-接收方无需编译器或本仓库源码，所选 LIO/回环后端仍需单独提供。
-离线安装需准备全部依赖 wheel，使用
-`python -m pip install --no-index --find-links /path/to/wheels robot-mapping`。
-同版本 wheel 更新时，在已满足依赖的环境中，加上 `--force-reinstall --no-deps` 安装目标 wheel。
-
-### 指定环境与卸载
-
-未激活环境时，用 `/path/to/env/bin/python -m pip ...` 指定目标解释器。
-uv 管理且未提供 pip 的环境，可用 `uv pip install --python /path/to/env/bin/python .`
-或 `uv pip install --python /path/to/env/bin/python -e '.[dev]'`。
-默认保留构建隔离；仅在已安装构建依赖的环境中使用 `--no-build-isolation`。
+### 5. 指定环境与卸载
 
 ```bash
+/path/to/env/bin/python -m pip install .              # 不激活环境，直接指定解释器
+uv pip install --python /path/to/env/bin/python .     # uv 管理、没有 pip 的环境
 python -m pip uninstall robot-mapping
 ```
 
-卸载只移除当前环境中的包或可编辑链接，不删除仓库和本地构建产物。
-普通安装或 wheel 安装不会随源码更新；需要重新构建并安装。
-更详细的开发和构建说明见 [开发指南](docs/development.md)。
+普通安装和 wheel 安装是源码的副本，改源码后要重新安装。卸载不删除仓库和构建产物。
+更多开发和构建细节见 [开发指南](docs/development.md)。
 
 ## 项目边界
 

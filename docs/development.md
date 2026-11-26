@@ -5,22 +5,11 @@
 
 ## 独立安装
 
-使用已有 Python 3.10+ 环境，或在仓库外创建开发环境。从算法仓库根目录执行：
+安装步骤见 [README](../README.md#安装)。虚拟环境由开发者或调用方选择，不绑定任何应用目录。
 
-```bash
-python3 -m venv ~/.venvs/robot-dev
-source ~/.venvs/robot-dev/bin/activate
-python -m pip install .
-python -m robot_mapping doctor
-```
-
-虚拟环境由开发者或调用方选择，不是算法包的一部分，也不绑定到任何应用目录。
-基础安装仅依赖 NumPy；`.[runtime]` 增加 YAML 支持。
-
-使用默认 LIO 时，另行安装符合本包接口要求的 [FAST-LIO2](../../fastlio2/README.md)，
-或通过 `LioBackend` 注入其他实现。启用回环时安装 `.[loop]` 和带收敛状态、GIL 补丁的
-FastVGICP。回环使用支持 NumPy 2 的 `gtsam==4.2.2+numpy2.1` 构建，无需降级 NumPy。
-这些依赖均为算法后端，不需要通过 GDK 应用安装。
+默认 LIO 使用 [FAST-LIO2](../../fastlio2/README.md)，也可通过 `LioBackend` 注入其他实现。
+回环需要带收敛状态、GIL 补丁的 FastVGICP 和支持 NumPy 2 的 `gtsam==4.2.2+numpy2.1`，无需降级 NumPy。
+这些都是算法后端，不需要通过 GDK 应用安装。
 
 ### 构建回环后端 wheel
 
@@ -62,26 +51,8 @@ PYTHON=python bash scripts/run_tests.sh
 
 ## 构建 wheel
 
-```bash
-python -m pip wheel --no-deps --wheel-dir dist .
-```
-
-wheel 可独立分发，在匹配 Python ABI 和平台的调用方环境中安装。
-普通安装、可编辑安装、wheel 安装、uv 环境替代命令和卸载统一见 [README](../README.md#安装)。
-默认构建隔离会安装 `pyproject.toml` 声明的构建依赖。
-离线构建需提前提供 setuptools、wheel、pybind11 和所需依赖，使用
-`--no-index --no-build-isolation`，或通过 `--find-links` 指定离线依赖目录。
-
-射线扩展需要 C++17 编译器和 pybind11，安装已编译 wheel 无需编译工具。
-开发中验证 C++ 改动时可原地构建：
-
-```bash
-python -m pip install 'setuptools>=68' wheel 'pybind11>=2.11'
-python setup.py build_ext --inplace
-```
-
-没有扩展时仍可使用 Python/NumPy 参考实现，原生专用测试会跳过。
-本包 wheel 不包含 FAST-LIO2、FastVGICP 或 GTSAM，使用方按需安装。
+构建、离线安装和改 C++ 后的重编命令见 [README](../README.md#安装)。没有射线扩展时仍可使用
+Python/NumPy 参考实现，原生专用测试会跳过。本包 wheel 不包含 FAST-LIO2、FastVGICP 或 GTSAM，使用方按需安装。
 
 ## 应用集成
 
