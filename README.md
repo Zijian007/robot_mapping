@@ -52,7 +52,7 @@ python -m robot_mapping doctor
 
 ```bash
 python -m pip install -e '.[dev]'          # 需要 YAML 时用 '.[dev,runtime]'
-PYTHON=python bash scripts/run_tests.sh
+AGI_PYTHON=python bash scripts/run_tests.sh
 ```
 
 | 改了什么 | 怎么生效 |

@@ -16,7 +16,7 @@
 只有升级 GTSAM、FastVGICP 或 pybind11 时才需要重新编译，已有 wheel 可直接安装：
 
 ```bash
-PYTHON=/path/to/venv/bin/python bash scripts/build_loop_backends.sh [all|gtsam|fast-gicp]
+AGI_PYTHON=/path/to/venv/bin/python bash scripts/build_loop_backends.sh [all|gtsam|fast-gicp]
 ```
 
 - 源码和中间文件放在 `${XDG_CACHE_HOME:-~/.cache}/robot_mapping/loop-backends`（`WORK_DIR` 可覆盖），
@@ -40,10 +40,10 @@ python -m robot_mapping doctor --loop
 
 ```bash
 python -m pip install -e '.[dev]'
-PYTHON=python bash scripts/run_tests.sh
+AGI_PYTHON=python bash scripts/run_tests.sh
 ```
 
-`run_tests.sh` 从本仓库读取源码，使用 `PYTHON` 指定的解释器，不安装依赖。
+`run_tests.sh` 从本仓库读取源码，使用 `AGI_PYTHON` 指定的解释器（默认 `python3`），不安装依赖。
 需要 YAML 时改用 `python -m pip install -e '.[dev,runtime]'`。
 没有可选后端时，相应原生测试会跳过；验证相关改动时应安装对应后端。
 格式及类型约定见 [代码规范](code-style.md)，按改动影响范围选择必要检查。
@@ -60,9 +60,8 @@ Python/NumPy 参考实现，原生专用测试会跳过。本包 wheel 不包含
 `应用 → robot_mapping → 所选算法后端`，算法包不反向依赖应用。
 
 `robot_mapping_gdk` 是面向 G2 的源码应用，负责采集、会话和设备部署，
-优先使用仓内 `.venv/bin/python`（其次工作区 `.venv/bin/python`，支持 `MAPPING_PYTHON`），离线 wheelhouse 和安装脚本用于补齐运行环境依赖，详见
+使用工作区开发环境（`AGI_PYTHON`），本包在其中可编辑安装，源码修改即生效，详见
 [应用运行环境](../../robot_mapping_gdk/docs/runtime.md)。算法包仍可安装到任意调用方环境。
-应用使用安装的 wheel 时，算法源码修改后需重新构建并更新应用内的依赖。
 
 ## 目录维护
 

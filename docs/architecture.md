@@ -42,7 +42,7 @@ LIO 与地图更新分在两个线程，避免 2D/3D 投影阻塞前端里程计
 | `recording/`（`recorder.py`、`format.py`、`replay.py`） | 有界录制队列、帧 NPZ 编解码与校验和、按录制顺序回放及早期 v1 录包配置迁移 |
 | `storage/`（`snapshot.py`、`pcd_to_grid.py`） | 六文件地图包原子发布、PCD 读写与栅格导出 |
 | `cli.py`、`__main__.py`、`live_view.py` | 命令行入口、会话驱动与 HTTP 实时预览 |
-| `scripts/`、`scripts/runtime/`、`wheelhouse/` | `scripts/run.sh`、G2 启动/发图脚本与离线打包验装工具；优先使用仓内 `.venv/bin/python`，其次工作区 `.venv/bin/python`，支持 `MAPPING_PYTHON` 覆盖 |
+| `scripts/` | `scripts/run.sh`、G2 启动与发图脚本；使用工作区解释器 `AGI_PYTHON` |
 
 录制帧使用 `RecordedFrame` 保存主雷达、辅雷达、IMU 窗口和 TF，避免在采集、写盘、
 回放之间传递结构不明的字典。磁盘仍使用版本 1 的 manifest 和 NPZ，原有录包可以直接回放。
@@ -85,7 +85,7 @@ Python/NumPy 路径用于无扩展环境和原生算法的等价性验证。
 算法包可在自己的开发环境中独立验证，从算法仓库根目录执行：
 
 ```bash
-PYTHON=python bash scripts/run_tests.sh
+AGI_PYTHON=python bash scripts/run_tests.sh
 ```
 
 算法测试覆盖配置往返、原生/参考计算、回环重建并发、时间完整性及包依赖边界。

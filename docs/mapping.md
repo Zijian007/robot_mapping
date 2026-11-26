@@ -96,7 +96,7 @@ grid:
 cd "${AGI_WS}/robot_mapping_gdk"
 # 先在 configs/g2_mapping.yaml 开启 session.recording.enabled: true，只读采集 25 s
 bash scripts/run_g2.sh --duration-s 25
-env -u PYTHONPATH PYTHONPATH=src:../robot_mapping/src "${MAPPING_PYTHON:-.venv/bin/python}" \
+PYTHONPATH=src "${AGI_PYTHON:-../.venv/bin/python}" \
   tools/evaluation/compare_free_modes.py "${AGI_WS}/assets/recordings/mapping/<SESSION>" outputs/free-modes --max-range 10
 ```
 

@@ -6,7 +6,7 @@
 | 用途 | 入口 |
 |---|---|
 | Python/C++ 规范检查 | `check_quality.py` |
-| 执行源码测试 | `run_tests.sh`，使用 `PYTHON` 指定解释器 |
+| 执行源码测试 | `run_tests.sh`，使用 `AGI_PYTHON` 指定解释器（默认 `python3`） |
 | 验证算法 wheel | `verify_wheel.py` |
 | 构建回环后端 wheel（GTSAM、FastVGICP） | `build_loop_backends.sh`，调用 `patch_gtsam.py`、`patch_fast_gicp.py`、`package_loop_backends.py` |
 | 固定观测的体素存储对比 | `benchmark_voxels.py` |

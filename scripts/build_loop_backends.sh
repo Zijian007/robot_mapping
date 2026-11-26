@@ -6,7 +6,7 @@
 # temporary target with `robot_mapping doctor --loop`.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PY="${PYTHON:-python3}"
+PY="${AGI_PYTHON:-python3}"
 WORK="${WORK_DIR:-${XDG_CACHE_HOME:-${HOME}/.cache}/robot_mapping/loop-backends}"
 OUTPUT="${OUTPUT:-${ROOT}/dist}"
 JOBS="${JOBS:-$(nproc)}"

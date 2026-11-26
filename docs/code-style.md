@@ -15,7 +15,7 @@ fastlio2、grid_icp、robot_mapping 使用相同的 Ruff、clang-format 和检�
 ```bash
 python scripts/check_quality.py        # 只检查，适用于本地和 CI
 python scripts/check_quality.py --fix  # 格式化并应用安全 lint 修复
-PYTHON=python bash scripts/run_tests.sh
+AGI_PYTHON=python bash scripts/run_tests.sh
 ```
 
 使用已安装本包 dev extra 的独立开发环境，创建方式见 [开发指南](development.md)。
@@ -82,4 +82,4 @@ C++ 类型或数组视图。这是后续结构重构的目标；现有代码尚�
 
 算法库测试不连接机器人、不发送运动命令。
 源码检查和测试通过不等于调用方环境已更新。可编辑安装读取源码；使用已安装 wheel 的
-应用需更新对应 wheel。应用自行维护锁定 wheelhouse 时，也需同步更新依赖清单。
+环境需重新构建并安装。
