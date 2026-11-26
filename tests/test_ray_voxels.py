@@ -81,7 +81,7 @@ def test_empty_invalid_and_clear_reset():
 def test_only_accepted_sensor_observations_count_towards_3d_clearing():
     from robot_mapping.core.online_map import OnlineMap
 
-    mapping = OnlineMap(ray_clearing=True, voxel_clearing=True, grid_update_interval_s=1.0)
+    mapping = OnlineMap(voxel_clearing=True, grid_update_interval_s=1.0)
 
     def observation(stamp, x=4.125, valid=True):
         return dict(
@@ -108,7 +108,7 @@ def test_only_accepted_sensor_observations_count_towards_3d_clearing():
     assert mapping.freeze_for_save().points.shape == (0, 3)
 
 
-def test_configuration_rejects_single_observation_clearing_and_missing_rays():
+def test_configuration_rejects_single_observation_clearing_and_legacy_ray_flag():
     from robot_mapping.config import settings_from_profile, validate_settings
 
     for profile in ({"online": {"voxel_clear_observations": 1}}, {"grid": {"ray_clearing": False}}):

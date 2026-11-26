@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import sys
 import time
@@ -18,29 +17,7 @@ from pathlib import Path
 import numpy as np
 
 
-def load_module(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
 def configure_backend(args):
-    if args.backend == "legacy":
-        if args.legacy_root is None:
-            raise ValueError("legacy backend requires --legacy-root")
-        import robot_mapping
-
-        (extension,) = args.legacy_root.glob("_ray_native*.so")
-        native = load_module("robot_mapping._ray_native", extension)
-        robot_mapping._ray_native = native
-        from robot_mapping.backends import ray_native
-
-        ray_native.kernels = native
-        return load_module(
-            "robot_mapping.core.ray_grid", args.legacy_root / "ray_grid.py"
-        ).RayOccupancy2D
     from robot_mapping.core import ray_grid
 
     if args.backend == "python":
@@ -87,8 +64,7 @@ def summary(values):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--backend", choices=("native", "python", "legacy"), required=True)
-    parser.add_argument("--legacy-root", type=Path)
+    parser.add_argument("--backend", choices=("native", "python"), required=True)
     parser.add_argument("--observations", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--repeats", type=int, default=9)

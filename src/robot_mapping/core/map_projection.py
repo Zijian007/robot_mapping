@@ -11,16 +11,16 @@ from .map_types import GridObservation, KeyframeRecord
 from .pose_math import transform_points
 from .ray_grid import RayOccupancy2D
 from .ray_voxels import RayVoxelHash
-from .spatial import GrowingOccupancy2D, WorldVoxelHash
+from .spatial import WorldVoxelHash
 
 
 def project_observation(
     voxels: WorldVoxelHash | RayVoxelHash,
-    grid: GrowingOccupancy2D | RayOccupancy2D,
+    grid: RayOccupancy2D,
     keyframe_points: np.ndarray | None,
     map_from_tracking: np.ndarray,
     tracking_from_footprint: np.ndarray,
-    local_rays: np.ndarray | None = None,
+    local_rays: np.ndarray,
     *,
     clear_voxels: bool = False,
 ) -> dict[str, float]:
@@ -37,24 +37,18 @@ def project_observation(
     stage_started_at = time.perf_counter()
     # 2D evidence must retain original XY and Z. Projecting 15 cm voxel
     # centers onto 5 cm cells creates a 3-cell lattice and shifts heights.
-    if local_rays is None:
-        grid.ingest_points(
-            map_points, robot_xy=tuple((map_from_tracking @ tracking_from_footprint)[:2, 3])
-        )
-        grid_ms = (time.perf_counter() - stage_started_at) * 1000.0
-    else:
-        map_rays = project_grid_rays(grid, local_rays, map_from_tracking, tracking_from_footprint)
-        grid_ms = (time.perf_counter() - stage_started_at) * 1000.0
-        if clear_voxels:
-            stage_started_at = time.perf_counter()
-            voxels.ingest_rays(map_rays)
-            voxel_ms += (time.perf_counter() - stage_started_at) * 1000.0
+    map_rays = project_grid_rays(grid, local_rays, map_from_tracking, tracking_from_footprint)
+    grid_ms = (time.perf_counter() - stage_started_at) * 1000.0
+    if clear_voxels:
+        stage_started_at = time.perf_counter()
+        voxels.ingest_rays(map_rays)
+        voxel_ms += (time.perf_counter() - stage_started_at) * 1000.0
     return {"grid_ms": grid_ms, "voxel_ms": voxel_ms}
 
 
 def replay_observation(
     voxels: WorldVoxelHash | RayVoxelHash,
-    grid: GrowingOccupancy2D | RayOccupancy2D,
+    grid: RayOccupancy2D,
     observation: GridObservation,
     keyframes: Sequence[KeyframeRecord],
     optimized_poses: Sequence[np.ndarray],

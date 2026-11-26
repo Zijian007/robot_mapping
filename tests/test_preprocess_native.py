@@ -7,7 +7,6 @@ import pytest
 
 from robot_mapping.backends import fastlio
 from robot_mapping.backends.ray_native import kernels
-from robot_mapping.filters.body_filter import BodyBox
 from robot_mapping.runtime import scan_preprocessing
 from robot_mapping.types import LidarScan
 
@@ -138,19 +137,17 @@ def test_fused_merge_matches_reference_bytes_and_accounting(monkeypatch, columns
                     translation_front=np.array([0.03, 0.01, 0.5]),
                     rotation_back=rotation.T,
                     translation_back=np.array([-0.6, 0.1, 0.02]),
-                    body_box=BodyBox(-0.5, 0.5, -0.5, 0.5, -0.5, 0.5),
                     max_scan_duration_s=0.12,
                 )
             )
-    (a, removed_a, kept_a), (b, removed_b, kept_b) = outputs
+    (a, kept_a), (b, kept_b) = outputs
     assert (
-        removed_a,
         kept_a,
         a.raw_points,
         a.dropped_points,
         a.frame_stamp,
         a.scan_duration_s,
-    ) == (removed_b, kept_b, b.raw_points, b.dropped_points, b.frame_stamp, b.scan_duration_s)
+    ) == (kept_b, b.raw_points, b.dropped_points, b.frame_stamp, b.scan_duration_s)
     assert a.points_array.tobytes() == b.points_array.tobytes()
     if kept_b == 0:
         assert a is b is front

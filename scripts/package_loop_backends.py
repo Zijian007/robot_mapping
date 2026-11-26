@@ -104,6 +104,17 @@ def pack(stage, output):
     return wheel
 
 
+def fix_gtsam_numpy_requirement(info):
+    metadata = info / "METADATA"
+    text = metadata.read_text()
+    # This custom build uses the NumPy-2-capable pybind11, unlike upstream 4.2.2.
+    old = "Requires-Dist: numpy<2.0.0,>=1.11.0\n"
+    new = "Requires-Dist: numpy>=1.26.4,<3\n"
+    if f"\nVersion: {GTSAM_VERSION}\n" not in text or text.count(old) != 1:
+        raise ValueError("unexpected NumPy metadata in the patched GTSAM wheel")
+    metadata.write_text(text.replace(old, new, 1))
+
+
 def package_gtsam(source, build, output, work):
     subprocess.run(
         [
@@ -138,6 +149,7 @@ def package_gtsam(source, build, output, work):
     for path in (*package.glob("gtsam*.so"), package / "libgtsam.so.4"):
         patch_rpath(path, "$ORIGIN")
     info = only(stage.glob("*.dist-info"), "GTSAM dist-info")
+    fix_gtsam_numpy_requirement(info)
     shutil.copy2(source / "LICENSE.BSD", info / "LICENSE.BSD")
     shutil.copy2(source / "gtsam/3rdparty/metis/LICENSE.txt", info / "LICENSE.metis.txt")
     write_wheel_info(info)

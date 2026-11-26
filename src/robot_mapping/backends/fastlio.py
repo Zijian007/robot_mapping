@@ -47,7 +47,7 @@ def prepare_scan(scan: LidarScan, blind: float, *, include_origins: bool = False
 def create_backend(settings, imu_from_lidar):
     from .capabilities import load_fastlio2
 
-    fastlio2 = load_fastlio2(require_rays=settings.grid.ray_clearing)
+    fastlio2 = load_fastlio2(require_rays=True)
 
     mapping = {
         "scan_match_stride": 1,
@@ -61,7 +61,7 @@ def create_backend(settings, imu_from_lidar):
         "plane_fit_mode": settings.lio.plane_fit_mode,
         "extrinsic_est_en": False,
         "export_scan_points": True,
-        "export_grid_rays": settings.grid.ray_clearing,
+        "export_grid_rays": True,
     }
     config = fastlio2.FastLIO2Config(
         blind=settings.lio.blind,

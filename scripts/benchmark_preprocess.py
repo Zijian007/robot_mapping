@@ -46,16 +46,16 @@ def main():
     if min(args.frames, args.repeats) < 1:
         parser.error("frames and repeats must be positive")
     urdf, fastlio, frontend, scan_preprocessing = configure(args.backend)
-    from robot_mapping_gdk.replay import ReplaySource
+    from robot_mapping_gdk.recording import ReplaySource, normalize_recorded_profile
 
     from robot_mapping.config import settings_from_profile
     from robot_mapping.runtime.calibration import calibration
 
     source = ReplaySource(args.recording)
     source.open()
-    profile = source.manifest["configuration"]
+    profile = normalize_recorded_profile(source.manifest["configuration"])
     settings = settings_from_profile(profile, args.recording / "configuration.json")
-    if not settings.lio.needs_back or settings.body_filter.mode != "urdf":
+    if not settings.lio.needs_back or not settings.body_filter.enabled:
         raise ValueError("benchmark requires a dual-LiDAR recording with URDF filtering")
     extrinsics, _ = calibration(profile, settings)
     body = urdf.UrdfBodyFilter(
@@ -75,9 +75,7 @@ def main():
         frames.append((primary, source.aux_lidar(), source._current))
 
     def prepare(scan):
-        return fastlio.prepare_scan(
-            scan, settings.lio.blind, include_origins=settings.grid.ray_clearing
-        )
+        return fastlio.prepare_scan(scan, settings.lio.blind, include_origins=True)
 
     rows, evidence, counts = [], [], []
     for rep in range(args.repeats):
@@ -111,14 +109,13 @@ def main():
             filtered = time.perf_counter()
             kept = 0
             if back is not None:
-                front, _, kept = scan_preprocessing.merge_back_into_front(
+                front, kept = scan_preprocessing.merge_back_into_front(
                     front,
                     back,
                     rotation_front=extrinsics["front"][:3, :3],
                     translation_front=extrinsics["front"][:3, 3],
                     rotation_back=extrinsics["back"][:3, :3],
                     translation_back=extrinsics["back"][:3, 3],
-                    body_box=None,
                     max_scan_duration_s=settings.lio.max_scan_duration,
                 )
             end = time.perf_counter()

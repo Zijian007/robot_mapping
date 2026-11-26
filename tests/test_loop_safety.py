@@ -45,20 +45,27 @@ def cloud(seed=3, size=300):
     return np.random.default_rng(seed).normal(size=(size, 3)) + [0, 0, 2]
 
 
+def rays(points):
+    pts = np.asarray(points, dtype=np.float64)
+    return np.column_stack((np.zeros_like(pts), pts))
+
+
 def test_revisit_keeps_complete_cloud_even_without_new_voxels():
     om = OnlineMap(keyframe_dist_th=0.1)
     points = cloud()
-    assert om.ingest_points_direct(pose(), points)
-    assert om.ingest_points_direct(pose(1), points)
+    assert om.ingest_local_points(pose(), points, rays=rays(points))
+    shifted = points - [1, 0, 0]
+    assert om.ingest_local_points(pose(1), shifted, rays=rays(shifted))
     assert len(om.keyframe_local_points(1)) == len(points)
-    np.testing.assert_allclose(om.keyframe_local_points(1), points - [1, 0, 0])
+    np.testing.assert_allclose(om.keyframe_local_points(1), shifted)
 
 
 def test_stale_frame_and_missing_scan_snapshot_are_rejected():
     om = OnlineMap()
     previous = om.generation
     om.start_mapping()
-    assert not om.ingest_local_points(pose(8), cloud(), generation=previous)
+    pts = cloud()
+    assert not om.ingest_local_points(pose(8), pts, rays=rays(pts), generation=previous)
     assert om.keyframe_count() == 0
     with pytest.raises(RuntimeError, match="scan_body_points"):
         om.ingest_odom(
@@ -91,23 +98,32 @@ def test_worker_stop_and_restart_do_not_reuse_queue_sentinel():
 def test_start_keeps_ingress_closed_until_lio_reset_finishes():
     om = OnlineMap()
     attempts = []
+    pts = cloud()
 
     def reset():
         assert om.ingest_token is None
-        attempts.append(om.ingest_local_points(pose(), cloud(), generation=om.generation))
+        attempts.append(
+            om.ingest_local_points(pose(), pts, rays=rays(pts), generation=om.generation)
+        )
 
     om.start_mapping(reset_lio=reset)
     assert attempts == [False]
-    assert om.ingest_local_points(pose(), cloud(), generation=om.generation)
+    assert om.ingest_local_points(pose(), pts, rays=rays(pts), generation=om.generation)
 
 
 @requires_gtsam
 def test_new_cloud_uses_corrected_map_pose_after_loop():
-    om = OnlineMap(keyframe_dist_th=0.1, voxel_resolution=0.1, pose_graph=PoseGraphBackend())
+    om = OnlineMap(
+        keyframe_dist_th=0.1,
+        voxel_resolution=0.1,
+        voxel_clearing=False,
+        pose_graph=PoseGraphBackend(),
+    )
+    local_pt = np.array([[10.05, 0.05, 0.55]])
     for x in (0.0, 1.0, 2.0):
-        om.ingest_points_direct(pose(x), np.array([[10.05 + x, 0.05, 0.55]]))
+        om.ingest_local_points(pose(x), local_pt, rays=rays(local_pt))
     assert accept_test_loop(om, 0, 2, np.eye(4))
-    assert om.ingest_points_direct(pose(3), np.array([[13.05, 0.05, 0.55]]))
+    assert om.ingest_local_points(pose(3), local_pt, rays=rays(local_pt))
     np.testing.assert_allclose(om.keyframe_local_points(3)[0], [10.05, 0.05, 0.55], atol=1e-7)
     expected = transform_points(om.keyframe_opt_matrix(3), om.keyframe_local_points(3))[0]
     assert np.min(np.linalg.norm(om.voxels.points_array() - expected, axis=1)) < 0.09
@@ -214,7 +230,8 @@ def test_actual_detection_optimizes_and_aligns_revisited_cloud(tilted, translate
     height_bounds = (om.grid.min_height, om.grid.max_height)
     scene = cloud(seed=19, size=600)
     for raw_x, true_x in zip((0.0, 2.0, 4.0, 2.2, 0.5), (0.0, 2.0, 4.0, 2.0, 0.0)):
-        om.ingest_local_points(pose(raw_x), scene - [true_x, 0, 0])
+        pts = scene - [true_x, 0, 0]
+        om.ingest_local_points(pose(raw_x), pts, rays=rays(pts))
     worker = AsyncLoopWorker(om, cfg)
     worker._process(4)
     assert worker.accepts == 1
@@ -222,7 +239,8 @@ def test_actual_detection_optimizes_and_aligns_revisited_cloud(tilted, translate
     assert (om.grid.min_height, om.grid.max_height) == height_bounds
     aligned = transform_points(om.keyframe_opt_matrix(4), om.keyframe_local_points(4))
     assert np.mean(np.linalg.norm(aligned - transform_points(alignment, scene), axis=1)) < 0.04
-    assert om.ingest_local_points(pose(1.5), scene - [1.0, 0, 0])
+    pts5 = scene - [1.0, 0, 0]
+    assert om.ingest_local_points(pose(1.5), pts5, rays=rays(pts5))
     np.testing.assert_allclose(
         om.keyframe_opt_matrix(5)[:3, 3],
         alignment[:3, :3] @ [1.0, 0, 0] + alignment[:3, 3],
@@ -254,8 +272,9 @@ def test_inflight_old_loop_cannot_modify_restarted_map():
     cfg = LoopConfig(enabled=True, min_keyframe_gap=1, neighbor_keyframes=0)
     om = OnlineMap(keyframe_dist_th=0.1, pose_graph=PoseGraphBackend(), loop_config=cfg)
     scene = cloud()
-    om.ingest_local_points(pose(), scene)
-    om.ingest_local_points(pose(1), scene - [1, 0, 0])
+    om.ingest_local_points(pose(), scene, rays=rays(scene))
+    shifted = scene - [1, 0, 0]
+    om.ingest_local_points(pose(1), shifted, rays=rays(shifted))
     entered, release = threading.Event(), threading.Event()
 
     def align(*args, **kwargs):
@@ -269,8 +288,8 @@ def test_inflight_old_loop_cannot_modify_restarted_map():
     try:
         assert entered.wait(2)
         om.start_mapping()
-        om.ingest_local_points(pose(100), scene)
-        om.ingest_local_points(pose(103), scene)
+        om.ingest_local_points(pose(100), scene, rays=rays(scene))
+        om.ingest_local_points(pose(103), scene, rays=rays(scene))
     finally:
         release.set()
         thread.join(3)
@@ -282,20 +301,23 @@ def test_inflight_old_loop_cannot_modify_restarted_map():
 @requires_gtsam
 def test_map_rebuild_does_not_hold_ingress_or_snapshot_lock(monkeypatch):
     om = OnlineMap(keyframe_dist_th=0.1, pose_graph=PoseGraphBackend())
+    pts = cloud()
     for x in (0.0, 1.0):
-        om.ingest_local_points(pose(x), cloud())
+        om.ingest_local_points(pose(x), pts, rays=rays(pts))
     entered, release, read_ok = threading.Event(), threading.Event(), threading.Event()
-    from robot_mapping.core import online_map
+    from robot_mapping.core import map_projection
 
-    original = online_map.project_observation
+    original = map_projection.project_observation
 
-    def project(voxels, grid, points, matrix, tracking_from_footprint, rays=None, **options):
+    def project(voxels, grid, points, matrix, tracking_from_footprint, local_rays, **options):
         if threading.current_thread().name == "test_rebuild" and not entered.is_set():
             entered.set()
             assert release.wait(3)
-        return original(voxels, grid, points, matrix, tracking_from_footprint, rays, **options)
+        return original(
+            voxels, grid, points, matrix, tracking_from_footprint, local_rays, **options
+        )
 
-    monkeypatch.setattr(online_map, "project_observation", project)
+    monkeypatch.setattr(map_projection, "project_observation", project)
     results, errors = [], []
 
     def optimize():
@@ -310,7 +332,7 @@ def test_map_rebuild_does_not_hold_ingress_or_snapshot_lock(monkeypatch):
     def observe():
         om.stats()
         assert om.snapshot_grid() is not None
-        assert om.ingest_local_points(pose(2), cloud())
+        assert om.ingest_local_points(pose(2), pts, rays=rays(pts))
         read_ok.set()
 
     reader = threading.Thread(target=observe)
@@ -395,7 +417,7 @@ def test_persistent_registration_loads_native_binding_once(monkeypatch):
 @pytest.mark.parametrize("free_space_mode", ["height_complete", "projected", "polar"])
 def test_ray_evidence_rebuild_matches_online_and_does_not_clean_3d(free_space_mode):
     om = OnlineMap(
-        ray_clearing=True,
+        voxel_clearing=False,
         free_space_mode=free_space_mode,
         projected_min_observations=4,
         projected_max_range=3.0,
@@ -426,7 +448,6 @@ def test_ray_evidence_rebuild_matches_online_and_does_not_clean_3d(free_space_mo
 @pytest.mark.parametrize("voxel_clearing", [False, True])
 def test_loop_rebuild_catches_up_grid_only_observations(monkeypatch, voxel_clearing):
     mapping = OnlineMap(
-        ray_clearing=True,
         grid_update_interval_s=1.0,
         keyframe_dist_th=0.5,
         voxel_clearing=voxel_clearing,
@@ -487,7 +508,6 @@ def test_loop_rebuild_catches_up_grid_only_observations(monkeypatch, voxel_clear
 @requires_gtsam
 def test_3d_rebuild_replays_insertions_and_clearing_in_time_order():
     mapping = OnlineMap(
-        ray_clearing=True,
         voxel_clearing=True,
         keyframe_dist_th=0.0,
         pose_graph=PoseGraphBackend(),

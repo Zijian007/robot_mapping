@@ -22,12 +22,12 @@ sys.meta_path.insert(0, BlockApplications())
 before_path = list(sys.path)
 from robot_mapping.core.online_map import OnlineMap
 from robot_mapping.core.map_types import SE3Pose
-from robot_mapping.filters.body_filter import BodyBox
+from robot_mapping.filters.body_filter import MissingBodyTransform
 from robot_mapping.filters.urdf_filter import UrdfBodyFilter
 from robot_mapping.ports import SensorSource, TransformProvider
 from robot_mapping.types import LidarScan, ImuBatch
-mapping = OnlineMap()
-assert mapping.ingest_local_points(SE3Pose((0,0,0),(0,0,0,1)), [[2,2,.5]])
+mapping = OnlineMap(score_occupied=2)
+assert mapping.ingest_local_points(SE3Pose((0,0,0),(0,0,0,1)), [[2,2,.5]], rays=[[0,0,.5,2,2,.5]])
 assert mapping.grid.occupied_count() == 1
 assert before_path == sys.path
 assert not (blocked & set(sys.modules))

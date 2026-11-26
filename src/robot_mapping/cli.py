@@ -44,7 +44,7 @@ def main(argv=None):
         "hardware_accessed": False,
     }
     report["installed"] = {}
-    for name in ("numpy", "scipy", "gtsam", "Pillow", "matplotlib", "fastlio2"):
+    for name in ("numpy", "scipy", "gtsam", "Pillow", "fastlio2"):
         try:
             report["installed"][name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:

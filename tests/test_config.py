@@ -1,19 +1,31 @@
 """Algorithm defaults live in generic.json; user files overlay robot and switches."""
 
 import json
-from dataclasses import replace
+from dataclasses import is_dataclass, replace
 from importlib.resources import files
 
 import pytest
 
-from robot_mapping.config import algorithm_profile, load_settings, resolve_profile
+from robot_mapping.config import (
+    algorithm_profile,
+    load_settings,
+    profile_from_settings,
+    resolve_profile,
+    settings_from_profile,
+    validate_settings,
+)
 
 
-def test_algorithm_defaults_exclude_robot_and_source():
+def test_algorithm_defaults_exclude_robot_source_and_session():
     profile = algorithm_profile()
     assert "robot" not in profile
     assert "source" not in profile
     assert "session" not in profile
+    assert "time_source" not in profile["lio"]
+    assert "mode" not in profile["body_filter"]
+    assert "front" not in profile["body_filter"]
+    assert "ray_clearing" not in profile["grid"]
+    assert not ({"live_png", "live_http_port", "live_refresh_hz"} & profile["online"].keys())
     assert profile["lio"]["filter_size_map"] == 0.15
     assert profile["body_filter"]["enabled"] is False
 
@@ -36,7 +48,6 @@ def test_partial_overlay_keeps_algorithm_defaults():
     assert merged["lio"]["filter_size_map"] == 0.15
     assert merged["lio"]["cube_side_length"] == 1000.0
     assert merged["body_filter"]["enabled"] is True
-    assert merged["body_filter"]["mode"] == "urdf"
     assert resolve_profile(merged) == merged
 
 
@@ -57,21 +68,97 @@ def test_load_settings_reads_overlay_on_defaults(tmp_path):
     assert settings.body_filter.enabled is True
 
 
-def test_effective_settings_snapshot_roundtrips_all_runtime_overrides(tmp_path):
-    from robot_mapping.config import profile_from_settings, settings_from_profile
-    from robot_mapping.filters.body_filter import BodyBox
+def test_load_shared_model_paths_and_keep_algorithm_settings_pure(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGI_WS", str(tmp_path))
+    models = tmp_path / "assets" / "robot_models"
+    models.mkdir(parents=True)
+    (models / "model.yaml").write_text("urdf_file: share/robot.urdf\npackage_path: share\n")
+    config = tmp_path / "mapping.yaml"
+    config.write_text(
+        "session: {maps_root: '${AGI_WS}/assets/maps/builds', live_http_port: 8080, live_png: false, "
+        "recording: {enabled: false, root: '${AGI_WS}/assets/recordings/mapping', queue_size: 8}}\n"
+        "body_filter: {robot_model: '${AGI_WS}/assets/robot_models/model.yaml'}\n"
+    )
+    settings = load_settings(config)
+    assert not hasattr(settings, "maps_root")
+    assert not hasattr(settings.online, "live_http_port")
+    assert settings.body_filter.urdf_file == models / "share/robot.urdf"
+    assert settings.body_filter.package_path == models / "share"
 
+
+def test_shared_robot_extrinsics_resolves_and_inlines_for_snapshots(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGI_WS", str(tmp_path))
+    cal_dir = tmp_path / "assets" / "calibrations" / "g2_t2_crs"
+    cal_dir.mkdir(parents=True)
+    eye = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    ext_file = cal_dir / "extrinsics.yaml"
+    ext_file.write_text(
+        json.dumps(
+            {
+                "calibration_source": "unit-test",
+                "imu_frame_id": "imu_front",
+                "lidar_to_base": {"front": eye, "back": eye},
+                "imu_from_lidar": eye,
+            }
+        )
+    )
+    config = tmp_path / "mapping.yaml"
+    config.write_text(
+        "robot:\n  extrinsics: ${AGI_WS}/assets/calibrations/g2_t2_crs/extrinsics.yaml\n"
+    )
+    raw = {"robot": {"extrinsics": "${AGI_WS}/assets/calibrations/g2_t2_crs/extrinsics.yaml"}}
+    settings = load_settings(config)
+    snapshot = profile_from_settings(settings, raw)
+    assert snapshot["robot"]["imu_frame_id"] == "imu_front"
+    assert snapshot["robot"]["lidar_to_base"]["front"] == eye
+    assert snapshot["robot"]["imu_from_lidar"] == eye
+    assert snapshot["robot"]["extrinsics"] == "${AGI_WS}/assets/calibrations/g2_t2_crs/extrinsics.yaml"
+
+    # Offline replay on another machine works when matrices are already inlined even if asset path is absent.
+    ext_file.unlink()
+    replayed_settings = settings_from_profile(snapshot, tmp_path / "manifest.json")
+    replayed = profile_from_settings(replayed_settings, snapshot)
+    assert replayed["robot"]["lidar_to_base"]["front"] == eye
+
+    # Live config without inlined matrices fails fast if the shared extrinsics file is missing.
+    with pytest.raises(FileNotFoundError, match="找不到共享外参配置"):
+        load_settings(config)
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("grid: {resoluton: 0.12}", "grid.resoluton"),
+        ('online: {loop: {enabled: "false"}}', "online.loop.enabled must be true or false"),
+        ("robot: {}\nrobot: {}\n", "duplicate key robot"),
+        ("lio: {time_source: header}", "lio.time_source"),
+        ("body_filter: {mode: box}", "body_filter.mode"),
+        ("grid: {ray_clearing: false}", "grid.ray_clearing"),
+        ("online: {live_http_port: 8080}", "online.live_http_port"),
+        (
+            'session: {recording: {enabled: "true"}}',
+            "session.recording.enabled must be true or false",
+        ),
+        ("session: {recording: {unknown_key: 1}}", "session.recording.unknown_key"),
+        ("effective_settings: {}", "effective_settings"),
+    ],
+)
+def test_configuration_rejects_unknown_removed_keys_and_invalid_booleans(tmp_path, text, message):
+    path = tmp_path / "mapping.yaml"
+    path.write_text(text)
+    with pytest.raises(ValueError, match=message):
+        load_settings(path)
+
+
+def test_profile_snapshot_roundtrips_all_algorithm_overrides(tmp_path):
     path = tmp_path / "config.json"
     user = {
+        "session": {"maps_root": str(tmp_path / "maps"), "live_png": False, "live_http_port": 0},
         "robot": {"imu_frame_id": "robot_imu"},
         "source": {"clock_id": "sensor"},
-        "effective_settings": {"grid_resolution": 999.0},
     }
     original = json.dumps(user, sort_keys=True)
     base = settings_from_profile(user, path)
-    # Exercise every numeric/bool setting, including fields previously omitted
-    # by MappingSession's handwritten partial snapshot.
-    from dataclasses import is_dataclass
 
     def perturb_fields(section):
         changed_fields = {}
@@ -91,29 +178,23 @@ def test_effective_settings_snapshot_roundtrips_all_runtime_overrides(tmp_path):
     changed = perturb_fields(base)
     settings = replace(
         changed,
-        maps_root=tmp_path / "maps",
         lio=replace(changed.lio, lidar="back", imu="back"),
         body_filter=replace(
             changed.body_filter,
             urdf_file=tmp_path / "model.urdf",
             package_path=tmp_path / "models",
-            front=BodyBox(-1, 1, -2, 2, -3, 3),
-            back=BodyBox(-2, 2, -3, 3, -4, 4),
-            mode="box",
         ),
     )
     snapshot = profile_from_settings(settings, user)
     path.write_text(json.dumps(snapshot))
     assert load_settings(path) == settings
+    assert snapshot["session"] == user["session"]
     assert snapshot["robot"] == user["robot"] and snapshot["source"] == user["source"]
-    assert "effective_settings" not in snapshot
     assert json.dumps(user, sort_keys=True) == original
 
 
 @pytest.mark.parametrize("budget", [None, 512])
 def test_voxel_budget_is_independent_of_grid_budget_and_roundtrips(tmp_path, budget):
-    from robot_mapping.config import profile_from_settings, settings_from_profile, validate_settings
-
     profile = {"grid": {"max_rays": 8192}}
     if budget is not None:
         profile["online"] = {"voxel_max_rays": budget}
@@ -129,33 +210,17 @@ def test_voxel_budget_is_independent_of_grid_budget_and_roundtrips(tmp_path, bud
 
 @pytest.mark.parametrize("budget", [0, -1, None])
 def test_voxel_budget_must_be_positive(budget):
-    from robot_mapping.config import settings_from_profile, validate_settings
-
     with pytest.raises(ValueError, match="voxel_max_rays"):
         validate_settings(settings_from_profile({"online": {"voxel_max_rays": budget}}, "unused"))
 
 
-@pytest.mark.parametrize(
-    "profile",
-    [
-        {"grid": {"free_space_mode": "any"}},
-        {
-            "grid": {"free_space_mode": "projected", "ray_clearing": False},
-            "online": {"voxel_clearing": False},
-        },
-    ],
-)
-def test_invalid_free_space_projection_rejected(profile):
-    from robot_mapping.config import settings_from_profile, validate_settings
-
-    with pytest.raises(ValueError):
-        validate_settings(settings_from_profile(profile, "unused"))
+def test_invalid_free_space_mode_rejected():
+    with pytest.raises(ValueError, match="free_space_mode"):
+        validate_settings(settings_from_profile({"grid": {"free_space_mode": "any"}}, "unused"))
 
 
 @pytest.mark.parametrize("value", [0, 128, 2.5, True, "4", None])
 def test_invalid_projected_observation_count_rejected(value):
-    from robot_mapping.config import settings_from_profile, validate_settings
-
     with pytest.raises(ValueError, match="projected_min_observations"):
         validate_settings(
             settings_from_profile({"grid": {"projected_min_observations": value}}, "unused")
@@ -164,8 +229,6 @@ def test_invalid_projected_observation_count_rejected(value):
 
 @pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), None])
 def test_invalid_projected_range_rejected(value):
-    from robot_mapping.config import settings_from_profile, validate_settings
-
     with pytest.raises(ValueError, match="projected_max_range"):
         validate_settings(settings_from_profile({"grid": {"projected_max_range": value}}, "unused"))
 
@@ -180,15 +243,11 @@ def test_invalid_projected_range_rejected(value):
     ],
 )
 def test_invalid_score_rules_rejected_without_truncation(grid, message):
-    from robot_mapping.config import settings_from_profile, validate_settings
-
     with pytest.raises(ValueError, match=message):
         validate_settings(settings_from_profile({"grid": grid}, "unused"))
 
 
 def test_score_rules_reach_the_grid():
-    from robot_mapping.config import settings_from_profile, validate_settings
-
     profile = {"grid": {"score_max": 4, "score_miss": 2}}
     settings = settings_from_profile(profile, "unused")
     validate_settings(settings)
@@ -201,8 +260,6 @@ def test_score_rules_reach_the_grid():
 
 
 def test_projection_defaults_are_explicit():
-    from robot_mapping.config import settings_from_profile
-
     settings = settings_from_profile({"grid": {"max_ray_range": 12.0}}, "unused")
     assert settings.grid.projected_min_observations == 2
     assert settings.grid.projected_max_range == 30.0

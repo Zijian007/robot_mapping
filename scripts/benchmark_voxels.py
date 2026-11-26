@@ -1,50 +1,29 @@
 """Compare voxel storage on fixed observations without opening hardware.
 
 Run each backend in a fresh process. Timings exclude input decoding, coordinate
-transforms and diagnostic snapshots. Legacy input is an explicitly saved copy
-of spatial.py, ray_voxels.py and the matching _ray_native extension.
+transforms and diagnostic snapshots.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import json
-import sys
 import time
 from pathlib import Path
 
 import numpy as np
 
 
-def load_module(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
 def configure_backend(args):
     from robot_mapping.backends import ray_native
+    from robot_mapping.core import ray_voxels, spatial
 
-    if args.backend == "legacy":
-        if args.legacy_root is None:
-            raise ValueError("legacy backend requires --legacy-root")
-        (extension,) = args.legacy_root.glob("_ray_native*.so")
-        ray_native.kernels = load_module("robot_mapping._ray_native", extension)
-        load_module("robot_mapping.core.spatial", args.legacy_root / "spatial.py")
-        module = load_module("robot_mapping.core.ray_voxels", args.legacy_root / "ray_voxels.py")
-    else:
-        from robot_mapping.core import ray_voxels, spatial
-
-        if args.backend == "python":
-            spatial.kernels = ray_voxels.kernels = None
-        elif ray_native.kernels is None:
-            raise RuntimeError("build the native extension before benchmarking")
-        module = ray_voxels
-    return module.RayVoxelHash
+    if args.backend == "python":
+        spatial.kernels = ray_voxels.kernels = None
+    elif ray_native.kernels is None:
+        raise RuntimeError("build the native extension before benchmarking")
+    return ray_voxels.RayVoxelHash
 
 
 def fingerprint(voxels):
@@ -68,8 +47,7 @@ def summary(values):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--backend", choices=("native", "python", "legacy"), required=True)
-    parser.add_argument("--legacy-root", type=Path)
+    parser.add_argument("--backend", choices=("native", "python"), required=True)
     parser.add_argument("--observations", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--repeats", type=int, default=5)

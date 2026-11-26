@@ -23,7 +23,7 @@ def cell(mapping, x):
 
 def test_stationary_clear_uses_sensor_time_without_adding_graph_nodes_or_3d_points():
     mapping = OnlineMap(
-        ray_clearing=True, grid_update_interval_s=1.0, min_height=0.4, max_height=0.6
+        voxel_clearing=False, grid_update_interval_s=1.0, min_height=0.4, max_height=0.6
     )
     assert mapping.ingest_odom(observation(100.0))
     original_points = mapping.voxels.points_array().copy()
@@ -42,7 +42,7 @@ def test_stationary_clear_uses_sensor_time_without_adding_graph_nodes_or_3d_poin
 
 
 def test_bad_updates_duplicates_and_stale_generations_do_not_add_evidence():
-    mapping = OnlineMap(ray_clearing=True, grid_update_interval_s=1.0)
+    mapping = OnlineMap(grid_update_interval_s=1.0)
     mapping.ingest_odom(observation(0.0))
     assert not mapping.ingest_odom(observation(1.0, valid=False))
     assert not mapping.ingest_odom(observation(0.0))
@@ -58,7 +58,7 @@ def test_bad_updates_duplicates_and_stale_generations_do_not_add_evidence():
 
 
 def test_slow_motion_observation_uses_relative_pose_and_save_version():
-    mapping = OnlineMap(ray_clearing=True, grid_update_interval_s=1.0)
+    mapping = OnlineMap(grid_update_interval_s=1.0)
     mapping.ingest_odom(observation(0.0))
     snapshot = mapping.freeze_for_save()
     assert not mapping.ingest_odom(observation(1.0, x=0.2))
@@ -72,7 +72,7 @@ def test_slow_motion_observation_uses_relative_pose_and_save_version():
 
 
 def test_zero_interval_keeps_keyframe_only_behavior():
-    mapping = OnlineMap(ray_clearing=True, grid_update_interval_s=0.0)
+    mapping = OnlineMap(grid_update_interval_s=0.0)
     mapping.ingest_odom(observation(0.0))
     mapping.ingest_odom(observation(100.0))
     assert mapping.stats().grid_observations == 1
@@ -80,7 +80,6 @@ def test_zero_interval_keeps_keyframe_only_behavior():
 
 def test_more_grid_rays_preserve_independent_voxel_clearing_across_reset():
     params = dict(
-        ray_clearing=True,
         voxel_clearing=True,
         grid_update_interval_s=1.0,
         min_height=0.4,

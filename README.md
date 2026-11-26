@@ -94,7 +94,7 @@ python -m pip uninstall robot-mapping
 
 ## 配置分层
 
-算法固有超参数只写在 `src/robot_mapping/resources/generic.json`（LIO、栅格、回环、盒子过滤几何）。用户文件只覆盖本机项：雷达选择、标定、URDF 路径、采集源。`load_settings` / `resolve_profile` 在加载时把用户文件叠到算法默认上。完整配置（如地图保存的快照）也可直接加载，因为再叠一次是幂等的。存盘地图带合并后的快照，默认值以后改了也不影响回放。
+算法固有超参数只写在 `src/robot_mapping/resources/generic.json`（LIO、URDF 本体过滤、栅格、在线地图及回环）。用户文件只覆盖本机项：雷达选择、标定、URDF 路径、会话目录与预览、采集源。`load_settings` / `resolve_profile` 在加载时把用户文件叠到算法默认上。完整配置（如地图保存的快照）也可直接加载，因为再叠一次是幂等的。存盘地图带合并后的快照，默认值以后改了也不影响回放。
 
 空标定模板是 `resources/user.json`，不含算法旋钮。
 保存快照通过 `profile_from_settings` 将实际运行参数完整写回标准配置字段，包括调用方的参数覆盖，
@@ -109,7 +109,7 @@ python -m pip uninstall robot-mapping
 `tracking_from_footprint` 将自由区域中心坐标系变换到 LIO 跟踪的传感器坐标系。
 
 G2 的初始 `base_link` 原点、水平航向和重力向上由
-`robot_mapping_gdk/map_frame.py` 实现。核心中的 `gravity_aligned_frame` 仅按调用方
+`robot_mapping_gdk/session/map_frame.py` 实现。核心中的 `gravity_aligned_frame` 仅按调用方
 给定的 up、forward、origin 三个向量计算坐标变换，不选择机器人坐标系。
 
 ## 2D 射线清空
@@ -134,12 +134,11 @@ G2 的初始 `base_link` 原点、水平航向和重力向上由
 本体过滤先完成历史 TF 验证，再按碰撞包围盒筛选点。
 算法规则和参数见 [栅格与点云清理](docs/mapping.md)，模块入口见 [架构说明](docs/architecture.md)。
 
-已安装的扩展要求 API v8 或更新；版本不兼容时明确报错，未安装时使用 Python/NumPy 参考实现。
+已安装的扩展要求 API v10 或更新；版本不兼容时明确报错，未安装时使用 Python/NumPy 参考实现。
 `doctor` 显示各算法后端及 `ray_native_api`。点云导出不保证点的排列顺序。
 源码构建需要 C++17 编译器和 pybind11；安装已编译 wheel 不需要编译工具。
 
-G2 启动脚本将 OpenBLAS 限为一个线程，FAST-LIO 的 OpenMP 并行设置保持独立。
-帧日志增加 `lio_ms`、`grid_ms`、`voxel_ms`、`total_ms`；`ingest_ms` 表示当前帧
+帧日志包含 `lio_ms`、`grid_ms`、`voxel_ms`、`total_ms`；`ingest_ms` 表示当前帧
 地图摄入的实际耗时。会话状态 `timings` 给出最近 256 个已处理帧的各阶段
 P50/P95/P99/最大耗时。`read_ms` 包含等待、解码以及录包包装器可能的等待，
 `prepare_ms` 包含本体过滤和双雷达合并；`grid_ms`/`voxel_ms` 是 `map_ms` 的子项，不能重复相加。
@@ -199,5 +198,4 @@ from robot_mapping.runtime.frontend import MappingFrontend
 | `docs/` | 当前设计、参数和运行说明 |
 | `build/`、`dist/` | 按需生成的构建与发布产物，不作为运行依赖 |
 
-开发、打包及清理约定见 [开发指南](docs/development.md)。
-合成场景的固定测试数据放在 `tests/fixtures/`，不依赖本机地图或录包。
+开发、打包及清理约定见 [开发指南](docs/development.md)。测试全部基于合成场景，不依赖本机地图或录包。

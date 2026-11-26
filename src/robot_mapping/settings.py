@@ -1,11 +1,9 @@
-"""Typed configuration domains shared by mapping algorithms and acquisition apps."""
+"""Typed configuration domains for mapping algorithms."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-
-from .filters.body_filter import BodyBox
 
 
 @dataclass(frozen=True)
@@ -28,7 +26,6 @@ class LioSettings:
     match_distance: float
     match_iterations: int
     plane_fit_mode: str
-    time_source: str
     require_imu: bool
     max_imu_gap_s: float
     max_imu_boundary_gap_s: float
@@ -47,13 +44,10 @@ class LioSettings:
 @dataclass(frozen=True)
 class BodyFilterSettings:
     enabled: bool
-    mode: str
     urdf_file: Path
     package_path: Path
     collision_threshold: float
     tf_timeout_s: float
-    front: BodyBox
-    back: BodyBox
 
 
 @dataclass(frozen=True)
@@ -62,7 +56,6 @@ class GridSettings:
     min_height: float
     max_height: float
     margin_cells: int
-    ray_clearing: bool
     update_interval_s: float
     height_resolution: float
     max_ray_range: float
@@ -105,16 +98,12 @@ class OnlineSettings:
     voxel_max_rays: int
     free_radius_m: float
     map_point_stride: int
-    live_png: bool
-    live_http_port: int
-    live_refresh_hz: float
     loop: LoopSettings
 
 
 @dataclass(frozen=True)
 class MappingSettings:
     config_path: Path
-    maps_root: Path
     lio: LioSettings
     body_filter: BodyFilterSettings
     grid: GridSettings

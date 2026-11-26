@@ -1,4 +1,5 @@
 """The newest footprint pose is available for every accepted frame, for live display."""
+
 import numpy as np
 
 from robot_mapping.core.map_types import SE3Pose
@@ -20,8 +21,11 @@ def test_latest_footprint_pose_follows_every_frame_and_resets():
     mapping.set_map_alignment(_yaw(np.pi / 2), tracking_from_footprint=tracking_from_footprint)
     scene = np.random.default_rng(3).normal(size=(300, 3)) + [3.0, 0.0, 0.3]
     for stamp, x in enumerate((0.0, 0.3)):
-        mapping.ingest_local_points(SE3Pose((x, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0)),
-                                    scene - [x, 0, 0], stamp=float(stamp))
+        pts = scene - [x, 0, 0]
+        rays = np.column_stack((np.zeros_like(pts), pts))
+        mapping.ingest_local_points(
+            SE3Pose((x, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0)), pts, rays=rays, stamp=float(stamp)
+        )
     # 0.3 m is below the keyframe distance, so only the first frame became a keyframe,
     # yet the pose still tracks the second frame.
     assert mapping.keyframe_count() == 1

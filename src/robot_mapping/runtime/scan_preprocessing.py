@@ -1,4 +1,4 @@
-"""Timestamp-preserving preparation, body filtering and dual-lidar merging."""
+"""Timestamp-preserving preparation and dual-lidar merging."""
 
 from __future__ import annotations
 
@@ -9,8 +9,6 @@ import numpy as np
 from robot_mapping.backends.fastlio import BackendScan
 from robot_mapping.backends.ray_native import kernels
 from robot_mapping.filters.body_filter import (
-    BodyBox,
-    filter_points_array,
     lidar_b_to_lidar_a_rt,
     transform_points_array,
     transform_xyz,
@@ -26,18 +24,6 @@ class FrontendScan:
     integration_stamp: float
 
 
-def apply_body_filter(
-    scan: BackendScan, rotation: np.ndarray, translation: np.ndarray, box: BodyBox
-) -> tuple[BackendScan, int]:
-    scan_points = scan.points_array
-    filtered_points, removed_count = filter_points_array(scan_points, rotation, translation, box)
-    if removed_count == 0:
-        return scan, 0
-    return replace(
-        scan, points_array=filtered_points, dropped_points=int(scan.dropped_points) + removed_count
-    ), removed_count
-
-
 def merge_back_into_front(
     front_scan: BackendScan,
     back_scan: BackendScan,
@@ -46,23 +32,15 @@ def merge_back_into_front(
     translation_front: np.ndarray,
     rotation_back: np.ndarray,
     translation_back: np.ndarray,
-    body_box: BodyBox | None,
     max_scan_duration_s: float,
-) -> tuple[BackendScan, int, int]:
+) -> tuple[BackendScan, int]:
     """Put back-lidar points into the front lidar frame and concatenate.
 
-    Returns (merged_scan, body_removed_on_back, n_back_kept).
+    Returns (merged_scan, n_back_kept).
     """
     back_points = back_scan.points_array
     if len(back_points) == 0:
-        return front_scan, 0, 0
-    body_removed = 0
-    if body_box is not None:
-        back_points, body_removed = filter_points_array(
-            back_points, rotation_back, translation_back, body_box
-        )
-        if len(back_points) == 0:
-            return front_scan, body_removed, 0
+        return front_scan, 0
     front_from_back_rotation, front_from_back_translation = lidar_b_to_lidar_a_rt(
         rotation_front, translation_front, rotation_back, translation_back
     )
@@ -99,7 +77,7 @@ def merge_back_into_front(
             np.float32(scan_end_ms),
         )
         if back_point_count == 0:
-            return front_scan, body_removed, 0
+            return front_scan, 0
     else:
         back_in_front = transform_points_array(
             back_points, front_from_back_rotation, front_from_back_translation
@@ -114,7 +92,7 @@ def merge_back_into_front(
         back_in_front = back_in_front[in_window]
         back_point_count = len(back_in_front)
         if back_point_count == 0:
-            return front_scan, body_removed, 0
+            return front_scan, 0
         merged = (
             back_in_front
             if len(front_points) == 0
@@ -126,12 +104,8 @@ def merge_back_into_front(
             points_array=merged,
             raw_points=int(front_scan.raw_points) + int(back_scan.raw_points),
             dropped_points=(
-                int(front_scan.dropped_points)
-                + int(back_scan.dropped_points)
-                + body_removed
-                + time_removed
+                int(front_scan.dropped_points) + int(back_scan.dropped_points) + time_removed
             ),
         ),
-        body_removed,
         back_point_count,
     )

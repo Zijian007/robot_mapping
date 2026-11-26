@@ -14,7 +14,7 @@ from robot_mapping.types import ImuBatch, LidarScan
 
 def config_file(tmp_path):
     profile = {
-        "session": {"maps_root": str(tmp_path / "maps")},
+        "session": {"maps_root": str(tmp_path / "maps"), "live_png": False},
         "lio": {
             "lidar": "front",
             "lidar_ready": 0.0,
@@ -22,7 +22,7 @@ def config_file(tmp_path):
             "print_interval": 999.0,
         },
         "body_filter": {"enabled": False},
-        "online": {"live_png": False, "keyframe_dist_th": 0.1},
+        "online": {"keyframe_dist_th": 0.1},
         "robot": {
             "lidar_to_base": {"front": np.eye(4).tolist()},
             "imu_from_lidar": np.eye(4).tolist(),
@@ -91,6 +91,9 @@ class Lio:
             "position": [0.2 * (self.index - 11), 0, 0],
             "orientation_xyzw": [0, 0, 0, 1],
             "scan_body_points": scan.points_array[:, :3],
+            "scan_body_rays": np.column_stack(
+                (np.zeros((len(scan.points_array), 3)), scan.points_array[:, :3])
+            ),
         }
 
     def reset(self):
@@ -102,7 +105,7 @@ def test_core_frontend_filters_dual_dtos_at_source_times(tmp_path):
     settings = replace(
         base_settings,
         lio=replace(base_settings.lio, lidar="both"),
-        body_filter=replace(base_settings.body_filter, enabled=True, mode="urdf"),
+        body_filter=replace(base_settings.body_filter, enabled=True),
     )
     source = Frames(1)
     original = source.next_lidar
@@ -147,7 +150,7 @@ def test_invalid_settings_raise_value_error(tmp_path):
 
     base_settings = load_settings(config_file(tmp_path))
     settings = replace(base_settings, grid=replace(base_settings.grid, resolution=0.0))
-    with pytest.raises(ValueError, match="grid-resolution"):
+    with pytest.raises(ValueError, match="grid.resolution"):
         validate_settings(settings)
 
 
@@ -235,14 +238,13 @@ def test_dual_lidar_merge_transforms_ray_origins_with_endpoints():
     back = replace(front, points_array=front.points_array.copy())
     rotation = np.diag([-1.0, -1.0, 1.0])
     translation = np.array([-0.6, 0.1, 0.02])
-    merged, _, count = merge_back_into_front(
+    merged, count = merge_back_into_front(
         front,
         back,
         rotation_front=np.eye(3),
         translation_front=np.zeros(3),
         rotation_back=rotation,
         translation_back=translation,
-        body_box=None,
         max_scan_duration_s=0.12,
     )
     assert count == 1

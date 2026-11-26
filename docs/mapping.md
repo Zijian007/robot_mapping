@@ -4,7 +4,7 @@
 
 ## 2D 射线清空
 
-会话默认启用 `grid.ray_clearing`。每次有效栅格观测保存真实激光起点和回波终点，
+在线地图统一使用基于真实射线的 2D 占用证据更新。每次有效栅格观测保存真实激光起点和回波终点，
 前后雷达分别使用自己的起点，两者一起转换到帧末 IMU 坐标并去畸变。
 栅格按 `height_resolution: 0.2` m 分层积累证据，再导出 2D 占用状态。
 不同高度层的射线不能互相清除障碍；同帧命中优先于空闲证据，重复点只计一次。
@@ -42,9 +42,9 @@
 - 当前脚下的临时先验保留，但不能覆盖当前命中。回环按时间顺序重放二维证据，重置时一并清空。
 
 这是平面导航地图的可见性推断，不要求所有高度都已被测量；它依赖场景观测，不能验证尚未见到的
-悬空障碍或地面支撑。`grid.free_space_mode` 默认 `height_complete`。
+悬空障碍或地面支撑。`grid.free_space_mode` 算法默认 `height_complete`，G2 机型配置（`configs/g2_t2_crs.yaml`）使用 `polar`。
 
-可在 GDK 的 `g2_mapping.yaml` 中调节以下参数，本机当前使用较保守的 4 次 / 5 m：
+若使用 `projected` 模式，可在配置文件中调节以下参数（示例）：
 
 ```yaml
 grid:
@@ -74,25 +74,11 @@ grid:
   projected_max_range: 10.0
 ```
 
-同一段 25 s 静止录包（2026-11-13，G2，Mid-360 单雷达，高度 0.07–2.0 m，本机分值规则 miss 2 / max 4，
-96 次观测，二维模式 2 次 / 10 m）离线重投影：
-
-| 模式 | 空闲面积 | 每次观测耗时 |
-|---|---|---|
-| `height_complete` | 8.2 m² | 28 ms |
-| `projected` | 77.6 m² | 32 ms |
-| `polar` | 79.6 m² | 53 ms（二维部分改为 C++ 后 34 ms，见下） |
-
-`height_complete` 稀疏的原因是要求 0.07–2.0 m 的 20 个高度层**每层**都被射线穿过，而当时清空射线按回波高度层分组，
-贴地和高处的层很少被穿过。改为按仰角分组并加 0.2 m 末端余量后（见“动态目标拖影”），同一录包重新统计：
-`height_complete` 77.3 m²、`projected` 60.3 m²、`polar` 96.0 m²，每次观测 28 / 29 / 34 ms。
-两种二维模式在这个场景几乎一致：只有 `projected` 判空的 2.7 m²，只有 `polar` 判空的 4.6 m²
-（主要是 `height_complete` 已确认、但超出 10 m 判空距离的格子）。
-`polar` 的区别在构造上：同一扇区（2°）里越过近处矮障碍打到后墙的射线，一律在矮障碍的距离处截断；
+与 `projected` 的核心区别在构造上：同一扇区（2°）里越过近处矮障碍打到后墙的射线，一律在矮障碍的距离处截断；
 `projected` 只在射线经过的格子上有命中时才截断，矮障碍只被少数格命中时，相邻射线可能从旁边擦过去清空它后方。
-静止场景里两者差别不明显，需要移动建图后再对比。
+`height_complete` 最保守，要求配置高度范围内每一层都有负证据。
 
-做法参照厂商建图的二维栅格生成（每个关键帧按方位分 180 个扇区、取最近障碍、画线清空）：
+算法规则：
 
 - 按传感器起点（0.25 m 分组）和水平方位把本次观测分成 `polar_bins` 个扇区（默认 180，即每扇区 2°）。
   只用起点和回波高度都在配置范围内的回波；地面、天花板回波既不清空也不遮挡。
@@ -101,19 +87,17 @@ grid:
 - 其余规则与 `projected` 相同：次数阈值、判空距离、历史任意高度的正分值和本次命中都会截断射线、
   新命中重置该列的二维次数、不修改高度层分值。
 - 列空闲的条件是二维次数达标**或**满足 `height_complete`，两者都要求没有任何高度层为正分值。
-- 二维部分有 C++ 实现（`polar_update`）和 NumPy 参考实现，两者逐格一致。改为 C++ 后，
-  同一录包上每次观测从 53 ms 降到 34 ms（高度层更新约 28 ms，polar 二维部分约 6 ms）。`polar_bins`、`polar_closest_margin`
-  目前只是 `RayOccupancy2D` 的构造参数，没有放进配置文件。
-- 厂商还对障碍点做 1.0 m 半径、至少 10 个邻居的离群点滤波，这里没有做：本次命中本来就会截断射线，
-  孤立噪点只挡住穿过它那一格的射线。
+- 二维部分有 C++ 实现（`polar_update`）和 NumPy 参考实现，两者逐格一致。`polar_bins`、`polar_closest_margin`
+  当前作为 `RayOccupancy2D` 的构造参数提供，未暴露到配置文件。
 
-离线对比三种模式（不连接设备，录包只读）：
+离线对比三种模式（不连接设备，录包只读；绘图需另装 `matplotlib`）：
 
 ```bash
-cd /home/agi/robot_mapping_gdk
-bash scripts/run_g2.sh --record-dir recordings/free-modes --duration-s 25   # 只读传感器，不驱动底盘
-env -u PYTHONPATH PYTHONPATH=src /home/agi/.venv/bin/python \
-  tools/evaluation/compare_free_modes.py recordings/free-modes outputs/free-modes --max-range 10
+cd "${AGI_WS}/robot_mapping_gdk"
+# 先在 configs/g2_mapping.yaml 开启 session.recording.enabled: true，只读采集 25 s
+bash scripts/run_g2.sh --duration-s 25
+env -u PYTHONPATH PYTHONPATH=src:../robot_mapping/src "${MAPPING_PYTHON:-.venv/bin/python}" \
+  tools/evaluation/compare_free_modes.py "${AGI_WS}/assets/recordings/mapping/<SESSION>" outputs/free-modes --max-range 10
 ```
 
 输出 `free_modes.png`（三种模式并排）、`diff.png`（projected 与 polar 的差异）和 `comparison.json`。
@@ -143,18 +127,8 @@ env -u PYTHONPATH PYTHONPATH=src /home/agi/.venv/bin/python \
 ### 动态目标拖影
 
 人或车辆停留过的高度层会累积到分值上限；离开后要有足够多的同层穿透观测才能清掉。
-
-2026-11-13 之前清空射线按“回波所在高度层”分组：打到地面或天花板的回波各自只算一组，每个方位只留最近的一条，
-于是人走过的格子里，低处和高处（头肩）的高度层很少被穿过，长期保持正分值，地图上留下灰色和黑色拖影。
-现在改为按仰角分组。仿真（房间内一人走过 6 m，机器人静止，之后 10 次无人观测，本机分值规则）：
-
-| 分组方式 | 拖影清为空闲 | 仍为未知 | 仍为占用 |
-|---|---|---|---|
-| 回波高度层（旧） | 52% | 47% | 1% |
-| 仰角（新） | 100% | 0 | 0 |
-
-仿真脚本思路：随机方位和仰角（−16°～43°）对房间、地面、天花板、圆柱人体求交；同一组参数下原生和 Python 实现逐格一致。
-默认规则下，饱和的层需要 6 次穿过才不再输出占用，`projected` 模式下还要降到 0 以下
+清空射线按起点、水平方位（1°）和仰角（2°）分组选取，确保不同俯仰角穿过贴地与高处（头肩）高度层的射线都能保留，减少人走过后的残留拖影。
+默认规则下，饱和的层需要 6 次穿过才不再输出占用，`projected`/`polar` 模式下还要降到 0 以下
 （8 次）并重新累计二维空闲次数才会变白。射线穿过后须在 `max_ray_range` 内有回波，
 后方空旷、玻璃或超出射程的位置不会得到清除证据。
 
@@ -170,8 +144,8 @@ env -u PYTHONPATH PYTHONPATH=src /home/agi/.venv/bin/python \
 定时观测绑定到最近的几何关键帧，并保存相对位姿；不增加回环节点、不向 3D
 体素图添加点。回环按时间顺序重投影全部观测，并补齐重建期间到达的新观测，
 避免静止时的清理结果丢失。更多观测会增加存档内存和回环重建时间，长会话可调大间隔。
-人在离开后原位置没有再次被有效射线覆盖，仍可能留痕。仅调用 `OnlineMap()` 的底层用户默认仍使用旧投影；开启
-`ray_clearing=True` 后必须提供同帧 `scan_body_rays`，不以猜测的起点代替缺失数据。
+人在离开后原位置没有再次被有效射线覆盖，仍可能留痕。调用 `OnlineMap` 时必须提供同帧
+`scan_body_rays`，不以猜测的起点代替缺失数据。
 底层定时更新还需设置 `grid_update_interval_s` 并提供 `stamp`；`ingest_odom` 自动
 使用 LIO 的源时间。摄入函数返回值仍表示是否添加几何关键帧，定时更新会返回 False；
 `stats().grid_observations` 单独统计栅格观测数量。
@@ -193,8 +167,8 @@ env -u PYTHONPATH PYTHONPATH=src /home/agi/.venv/bin/python \
 回环按时间顺序重放“关键帧插入 → 观测清理”，并补齐重建期间的新观测，防止旧残影复活或后出现的物体被早期射线删除。
 状态中的 `removed_voxels` 是当前位姿重建下的累计删除事件数，不是人体点数；同一体素重新出现后可以再次删除。
 
-设置 `online.voxel_clearing: false` 可关闭 3D 清理；若同时关闭 `grid.ray_clearing`，两项都必须设为 false。
-直接使用底层 `OnlineMap` 时需显式设置 `ray_clearing=True, voxel_clearing=True`；静止清理还需正的
+设置 `online.voxel_clearing: false` 可关闭 3D 清理。
+直接使用底层 `OnlineMap` 时默认启用 `voxel_clearing=True`；静止清理还需正的
 `grid_update_interval_s` 和传感器时间戳。这是几何证据过滤，未再次观测的残影仍会保留；细小结构、位姿误差和体素量化仍可能导致误删。
 
 ## 保存的三维点

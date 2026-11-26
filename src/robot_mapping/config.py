@@ -13,7 +13,6 @@ from numbers import Integral
 from pathlib import Path
 from typing import Any, TypeVar, get_type_hints
 
-from .filters.body_filter import BodyBox
 from .settings import (
     BodyFilterSettings,
     GridSettings,
@@ -57,17 +56,59 @@ def resolve_profile(profile: dict[str, Any] | None = None) -> dict[str, Any]:
     return _deep_merge(algorithm_profile(), profile or {})
 
 
-def load_mapping_config(path: str | Path) -> dict[str, Any]:
+def _read_mapping(path: Path) -> dict[str, Any]:
     with open(path, encoding="utf-8") as stream:
-        if str(path).endswith(".json"):
+        if path.suffix.lower() == ".json":
             profile = json.load(stream)
         else:
             import yaml
 
-            profile = yaml.safe_load(stream) or {}
+            class UniqueKeysLoader(yaml.SafeLoader):
+                def construct_mapping(self, node, deep=False):
+                    keys = set()
+                    for key_node, _ in node.value:
+                        if key_node.tag == "tag:yaml.org,2002:merge":
+                            continue
+                        key = self.construct_object(key_node)
+                        if key in keys:
+                            line = key_node.start_mark.line + 1
+                            raise ValueError(f"{path}:{line}: duplicate key {key}")
+                        keys.add(key)
+                    return super().construct_mapping(node, deep=deep)
+
+            profile = yaml.load(stream, Loader=UniqueKeysLoader)
+    if profile is None:
+        return {}
     if not isinstance(profile, dict):
         raise ValueError(f"配置不是 mapping: {path}")
     return profile
+
+
+def load_mapping_config(path: str | Path) -> dict[str, Any]:
+    path = Path(path)
+    profile = _read_mapping(path)
+    if "extends" not in profile:
+        return profile
+    defaults_path = profile.pop("extends")
+    if not isinstance(defaults_path, str) or not defaults_path:
+        raise ValueError(f"{path}: extends must name a base configuration file")
+    defaults = _read_mapping(_resource_path(defaults_path, path.parent))
+    if "extends" in defaults:
+        raise ValueError(f"{path}: extends supports one base configuration")
+    return _deep_merge(defaults, profile)
+
+
+def _validate_keys(values: Mapping[str, Any], schema: dict[str, Any], prefix: str = "") -> None:
+    for key, value in values.items():
+        path = f"{prefix}{key}"
+        if key not in schema:
+            raise ValueError(f"unknown mapping setting: {path}")
+        if isinstance(schema[key], dict):
+            if not isinstance(value, dict):
+                raise ValueError(f"{path} must be a mapping")
+            _validate_keys(value, schema[key], path + ".")
+        elif isinstance(schema[key], bool) and not isinstance(value, bool):
+            raise ValueError(f"{path} must be true or false")
 
 
 def _read_section(section_type: type[Section], profile: Mapping[str, Any]) -> Section:
@@ -79,7 +120,7 @@ def _read_section(section_type: type[Section], profile: Mapping[str, Any]) -> Se
         if value is None:
             raise ValueError(f"{field.name} must not be null")
         scalar_type = annotations[field.name]
-        if scalar_type in (int, float, str, bool) and field.name not in STRICT_INTEGERS:
+        if scalar_type in (int, float, str) and field.name not in STRICT_INTEGERS:
             value = scalar_type(value)
         constructor_fields[field.name] = value
     return section_type(**constructor_fields)
@@ -90,13 +131,6 @@ def _resource_path(value: str | Path, profile_directory: Path) -> Path:
     return path if path.is_absolute() else profile_directory / path
 
 
-def _read_body_box(profile: Mapping[str, Any], sensor: str) -> BodyBox:
-    bounds = profile.get(sensor)
-    if not isinstance(bounds, dict):
-        raise ValueError(f"body_filter.{sensor} 缺少盒子边界")
-    return BodyBox(**{field.name: float(bounds[field.name]) for field in fields(BodyBox)})
-
-
 def _as_six(value: Any, name: str) -> tuple[float, float, float, float, float, float]:
     sigmas = tuple(float(sigma) for sigma in value)
     if len(sigmas) != 6:
@@ -104,26 +138,117 @@ def _as_six(value: Any, name: str) -> tuple[float, float, float, float, float, f
     return sigmas
 
 
+EXTRINSICS_SCHEMA: dict[str, Any] = {
+    "lidar_to_base": {"front": None, "back": None},
+    "imu_from_lidar": None,
+    "imu_frame_id": None,
+    "calibration_source": None,
+    "cross_sensor_imu_calibrated": False,
+}
+
+
+def _has_inlined_extrinsics(robot: Mapping[str, Any]) -> bool:
+    lidar = robot.get("lidar_to_base")
+    return (
+        isinstance(lidar, Mapping)
+        and any(value is not None for value in lidar.values())
+        and robot.get("imu_from_lidar") is not None
+    )
+
+
+def resolve_robot_extrinsics(
+    profile: Mapping[str, Any], config_path: str | Path
+) -> dict[str, Any]:
+    """Load shared robot.extrinsics YAML and merge any local robot overrides on top."""
+    robot = profile.get("robot")
+    if not isinstance(robot, Mapping):
+        return {}
+    resolved_robot = copy.deepcopy(dict(robot))
+    ref = resolved_robot.get("extrinsics")
+    if not ref:
+        return resolved_robot
+    ext_path = _resource_path(ref, Path(config_path).resolve().parent)
+    if not ext_path.is_file():
+        if _has_inlined_extrinsics(resolved_robot):
+            return resolved_robot
+        raise FileNotFoundError(f"找不到共享外参配置：{ext_path}")
+    ext_fields = load_mapping_config(ext_path)
+    _validate_keys(ext_fields, EXTRINSICS_SCHEMA, "robot.extrinsics.")
+    overrides: dict[str, Any] = {}
+    for key, value in resolved_robot.items():
+        if value is None:
+            continue
+        if key == "imu_frame_id" and value == "" and ext_fields.get("imu_frame_id"):
+            continue
+        if key == "lidar_to_base":
+            if isinstance(value, Mapping):
+                non_null = {k: v for k, v in value.items() if v is not None}
+                if non_null:
+                    overrides[key] = non_null
+            continue
+        overrides[key] = value
+    merged = _deep_merge(ext_fields, overrides)
+    if not str(ref).startswith("${AGI_WS}/"):
+        merged["extrinsics"] = str(ext_path)
+    return merged
+
+
 def settings_from_profile(profile: dict[str, Any], config_path: str | Path) -> MappingSettings:
-    """Resolve domains once; validation runs at the session boundary."""
-    resolved = resolve_profile(profile)
+    """Resolve algorithm domains once; caller-owned sections pass through schema checks."""
+    defaults = algorithm_profile()
+    schema = {
+        **defaults,
+        "body_filter": {**defaults["body_filter"], "robot_model": None},
+        "session": {
+            "maps_root": None,
+            "live_png": False,
+            "live_http_port": None,
+            "live_refresh_hz": None,
+            "recording": {
+                "enabled": False,
+                "root": None,
+                "queue_size": None,
+            },
+        },
+        "robot": {
+            "extrinsics": None,
+            "lidar_to_base": {"front": None, "back": None},
+            "imu_from_lidar": None,
+            "imu_frame_id": None,
+            "calibration_source": None,
+            "cross_sensor_imu_calibrated": False,
+            "initial_footprint": None,
+            "initial_footprint_margin_m": None,
+        },
+        "source": {
+            "clock_id": None,
+            "timestamp_mode": None,
+            "imu_acceleration_scale": None,
+            "imu_angular_scale": None,
+        },
+    }
+    _validate_keys(profile, schema)
+    resolved = _deep_merge(defaults, profile)
     config_path = Path(config_path).resolve()
+    resolve_robot_extrinsics(profile, config_path)
     grid = resolved["grid"]
     online = resolved["online"]
     body_filter = resolved["body_filter"]
+    if model := body_filter.pop("robot_model", None):
+        model_path = _resource_path(model, config_path.parent)
+        model_fields = load_mapping_config(model_path)
+        if set(model_fields) != {"urdf_file", "package_path"}:
+            raise ValueError(f"模型配置须指定 urdf_file 和 package_path：{model_path}")
+        for key, value in model_fields.items():
+            body_filter[key] = _resource_path(value, model_path.parent)
     for key in ("urdf_file", "package_path"):
         body_filter[key] = _resource_path(body_filter.get(key, ""), config_path.parent)
-    for sensor in ("front", "back"):
-        body_filter[sensor] = _read_body_box(body_filter, sensor)
     loop = online["loop"]
     for key in ("odom_sigmas", "loop_sigmas"):
         loop[key] = _as_six(loop[key], f"online.loop.{key}")
     online["loop"] = _read_section(LoopSettings, loop)
-    maps_root = (resolved.get("session") or {}).get("maps_root", "maps")
-    maps_root = Path(os.path.expandvars(str(Path.cwd() / maps_root))).expanduser()
     return MappingSettings(
         config_path=config_path,
-        maps_root=maps_root,
         lio=_read_section(LioSettings, resolved["lio"]),
         body_filter=_read_section(BodyFilterSettings, body_filter),
         grid=_read_section(GridSettings, grid),
@@ -136,14 +261,19 @@ def load_settings(path: str | Path = DEFAULT_CONFIG) -> MappingSettings:
 
 
 def profile_from_settings(settings: MappingSettings, profile: dict[str, Any]) -> dict[str, Any]:
-    """Save effective domain settings while retaining caller-owned calibration/source keys."""
+    """Save effective algorithm settings while retaining caller-owned session/calibration/source keys."""
     effective = asdict(settings)
     effective.pop("config_path")
-    effective["session"] = {"maps_root": str(effective.pop("maps_root"))}
     for key in ("urdf_file", "package_path"):
         effective["body_filter"][key] = str(effective["body_filter"][key])
     snapshot = _deep_merge(resolve_profile(profile), effective)
-    snapshot.pop("effective_settings", None)
+    if "robot" in snapshot:
+        snapshot["robot"] = resolve_robot_extrinsics(snapshot, settings.config_path)
+    model = snapshot["body_filter"].get("robot_model")
+    if model and not str(model).startswith("${AGI_WS}/"):
+        snapshot["body_filter"]["robot_model"] = str(
+            _resource_path(model, settings.config_path.parent)
+        )
     return snapshot
 
 
@@ -164,17 +294,15 @@ def validate_settings(settings: MappingSettings) -> None:
         raise ValueError("lio.lidar must be front, back or both")
     if settings.lio.imu not in {"front", "back", "chassis"}:
         raise ValueError("lio.imu must be front, back or chassis")
-    if settings.lio.time_source != "header":
-        raise ValueError("standalone mapping requires header/source time")
     if settings.grid.min_height > settings.grid.max_height:
-        raise ValueError("grid min_height must not exceed max_height")
+        raise ValueError("grid.min_height must not exceed grid.max_height")
     if (
         min(settings.grid.height_resolution, settings.grid.max_ray_range, settings.grid.max_rays)
         <= 0
     ):
         raise ValueError("grid ray parameters must be positive")
     if settings.grid.update_interval_s < 0:
-        raise ValueError("grid update_interval_s must be nonnegative")
+        raise ValueError("grid.update_interval_s must be nonnegative")
     if settings.grid.free_space_mode not in {"height_complete", "projected", "polar"}:
         raise ValueError("grid.free_space_mode must be height_complete, projected or polar")
     count = settings.grid.projected_min_observations
@@ -193,22 +321,16 @@ def validate_settings(settings: MappingSettings) -> None:
         )
     except ValueError as error:
         raise ValueError(f"grid.{error}") from None
-    if settings.grid.free_space_mode in {"projected", "polar"} and not settings.grid.ray_clearing:
-        raise ValueError(f"{settings.grid.free_space_mode} free space requires grid.ray_clearing")
-    if settings.online.voxel_clearing and not settings.grid.ray_clearing:
-        raise ValueError("online.voxel_clearing requires grid.ray_clearing")
     if settings.online.voxel_clear_observations < 2:
         raise ValueError("online.voxel_clear_observations must be at least 2")
     if settings.online.voxel_max_rays <= 0:
         raise ValueError("online.voxel_max_rays must be positive")
-    if settings.body_filter.mode not in {"urdf", "box"}:
-        raise ValueError("body_filter.mode 必须为 urdf 或 box")
     if settings.body_filter.collision_threshold < 0:
-        raise ValueError("body collision_threshold 必须为有限非负数")
+        raise ValueError("body_filter.collision_threshold 必须为有限非负数")
     if settings.body_filter.tf_timeout_s <= 0:
-        raise ValueError("body tf_timeout_s 必须为有限正数")
+        raise ValueError("body_filter.tf_timeout_s 必须为有限正数")
     if settings.lio.lidar_ready < 0:
-        raise ValueError("--lidar-ready 不能小于 0")
+        raise ValueError("lio.lidar_ready 不能小于 0")
     for name in (
         "max_imu_gap_s",
         "max_imu_boundary_gap_s",
@@ -217,24 +339,18 @@ def validate_settings(settings: MappingSettings) -> None:
         "max_match_failures",
     ):
         if getattr(settings.lio, name) <= 0:
-            raise ValueError(f"{name} 必须大于 0")
+            raise ValueError(f"lio.{name} 必须大于 0")
     if settings.lio.cube_side_length <= 0 or settings.lio.det_range <= 0:
-        raise ValueError("--cube-side-length / --det-range 必须大于 0")
+        raise ValueError("lio.cube_side_length / lio.det_range 必须大于 0")
     if settings.lio.filter_size_map < 0 or settings.lio.filter_size_surf < 0:
-        raise ValueError("filter-size 不能小于 0")
+        raise ValueError("lio.filter_size_map / lio.filter_size_surf 不能小于 0")
     if settings.lio.blind < 0:
-        raise ValueError("--blind 不能小于 0")
+        raise ValueError("lio.blind 不能小于 0")
     if settings.grid.resolution <= 0:
-        raise ValueError("--grid-resolution 必须大于 0")
+        raise ValueError("grid.resolution 必须大于 0")
     if settings.grid.margin_cells < 0:
-        raise ValueError("--grid-margin-cells 不能小于 0")
+        raise ValueError("grid.margin_cells 不能小于 0")
     if settings.online.keyframe_dist_th < 0 or settings.online.keyframe_angle_th < 0:
-        raise ValueError("keyframe 阈值不能小于 0")
+        raise ValueError("online.keyframe 阈值不能小于 0")
     if settings.online.voxel_resolution <= 0:
-        raise ValueError("--voxel-resolution 必须大于 0")
-    if settings.online.live_http_port < 0:
-        raise ValueError("--live-http-port 不能小于 0")
-    for prefix in ("front", "back"):
-        box = getattr(settings.body_filter, prefix)
-        if box.min_x >= box.max_x or box.min_y >= box.max_y or box.min_z >= box.max_z:
-            raise ValueError(f"{prefix} body box min 必须小于 max")
+        raise ValueError("online.voxel_resolution 必须大于 0")

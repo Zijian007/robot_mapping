@@ -27,7 +27,8 @@ def test_projection_timing_does_not_reuse_previous_observation():
     mapping = OnlineMap()
     pose = SE3Pose((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0))
     points = np.array([[2.0, 0.0, 0.5]])
-    assert mapping.ingest_local_points(pose, points)
+    rays = np.array([[0.0, 0.0, 0.5, 2.0, 0.0, 0.5]])
+    assert mapping.ingest_local_points(pose, points, rays=rays)
     assert mapping.projection_timings["grid_ms"] > 0
-    assert not mapping.ingest_local_points(pose, points)
+    assert not mapping.ingest_local_points(pose, points, rays=rays)
     assert mapping.projection_timings == {"grid_ms": 0.0, "voxel_ms": 0.0}

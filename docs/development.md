@@ -25,8 +25,8 @@ PYTHON=/path/to/venv/bin/python bash scripts/build_loop_backends.sh [all|gtsam|f
   FastVGICP 固定修订，由 `patch_fast_gicp.py` 增加收敛状态和 GIL 释放。
 - `package_loop_backends.py` 把依赖的动态库打进 wheel，RPATH 改为 `$ORIGIN`，安装后不依赖构建目录。
 - 构建结束时从临时目录安装新 wheel，执行 `robot_mapping doctor --loop`；不改动所选解释器的环境。
-- 并行数默认取 CPU 亲和度允许的核数（`JOBS=N` 可覆盖）。GTSAM 绑定单个编译进程峰值约 6GB 内存，
-  在 Orin 上全量编译需要数十分钟。
+- 检测到 `ninja` 和 `ccache` 时自动启用（设置 `ROBOT_MAPPING_NO_CCACHE=1` 可关闭缓存）。
+  GTSAM 绑定单个编译进程峰值约 6GB 内存，脚本默认按可用内存自动封顶并行数（可用 `GTSAM_JOBS=N` / `JOBS=N` 覆盖），避免高核数机器发生换页抖动；构建验证阶段优先使用 `uv` 加速安装。
 
 ```bash
 # 仅检查已选用的后端，不连接硬件
@@ -60,7 +60,7 @@ Python/NumPy 参考实现，原生专用测试会跳过。本包 wheel 不包含
 `应用 → robot_mapping → 所选算法后端`，算法包不反向依赖应用。
 
 `robot_mapping_gdk` 是面向 G2 的源码应用，负责采集、会话和设备部署，
-该应用统一使用 `/home/agi/.venv`，离线 wheelhouse 和安装脚本用于补齐共享环境的依赖，详见
+优先使用仓内 `.venv/bin/python`（其次工作区 `.venv/bin/python`，支持 `MAPPING_PYTHON`），离线 wheelhouse 和安装脚本用于补齐运行环境依赖，详见
 [应用运行环境](../../robot_mapping_gdk/docs/runtime.md)。算法包仍可安装到任意调用方环境。
 应用使用安装的 wheel 时，算法源码修改后需重新构建并更新应用内的依赖。
 
@@ -69,7 +69,7 @@ Python/NumPy 参考实现，原生专用测试会跳过。本包 wheel 不包含
 | 路径 | 内容 |
 |---|---|
 | `src/`、`csrc/` | Python 算法和 C++ 扩展 |
-| `tests/`、`tests/fixtures/` | 功能测试及合成场景固定数据 |
+| `tests/` | 功能测试及合成场景回归 |
 | `scripts/` | 算法构建、检查及按需性能诊断工具 |
 | `docs/` | 当前算法、参数和接口说明 |
 | `build/`、`dist/`、`*.egg-info` | 构建时生成，使用后可清理 |

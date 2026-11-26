@@ -15,18 +15,10 @@ import numpy as np
 from robot_mapping.backends.fastlio import BackendScan, prepare_scan
 from robot_mapping.config import MappingSettings
 from robot_mapping.core.online_map import OnlineMap
-from robot_mapping.filters.body_filter import BodyBox, MissingBodyTransform
+from robot_mapping.filters.body_filter import MissingBodyTransform
 from robot_mapping.ports import LioBackend, LioResult, SensorSource
 
-from .scan_preprocessing import FrontendScan, apply_body_filter, merge_back_into_front
-
-
-def _fmt_box(box: BodyBox) -> str:
-    return (
-        f"[{box.min_x:.2f},{box.max_x:.2f}]x"
-        f"[{box.min_y:.2f},{box.max_y:.2f}]x"
-        f"[{box.min_z:.2f},{box.max_z:.2f}]"
-    )
+from .scan_preprocessing import FrontendScan, merge_back_into_front
 
 
 class MappingFrontend:
@@ -90,9 +82,7 @@ class MappingFrontend:
             return None
         if scan.clock_id != self._clock_id or scan.sensor_id != self._settings.lio.primary_lidar:
             raise ValueError("primary scan has unexpected sensor or clock")
-        native = prepare_scan(
-            scan, self._settings.lio.blind, include_origins=self._settings.grid.ray_clearing
-        )
+        native = prepare_scan(scan, self._settings.lio.blind, include_origins=True)
         # Preserve the arithmetic used by recorded IMU windows.
         return FrontendScan(native, scan.begin_ns, native.frame_stamp + native.scan_duration_s)
 
@@ -102,9 +92,7 @@ class MappingFrontend:
             return None
         if scan.clock_id != self._clock_id or scan.sensor_id != "back":
             raise ValueError("auxiliary scan has unexpected sensor or clock")
-        native = prepare_scan(
-            scan, self._settings.lio.blind, include_origins=self._settings.grid.ray_clearing
-        )
+        native = prepare_scan(scan, self._settings.lio.blind, include_origins=True)
         # Preserve the arithmetic used by recorded IMU windows.
         return FrontendScan(native, scan.begin_ns, native.frame_stamp + native.scan_duration_s)
 
@@ -154,13 +142,8 @@ class MappingFrontend:
         translation: np.ndarray,
     ) -> tuple[Any, int]:
         settings = self._settings
-        if not settings.body_filter.enabled:
+        if not settings.body_filter.enabled or len(scan.points_array) == 0:
             return scan, 0
-        if len(scan.points_array) == 0:
-            return scan, 0
-        if settings.body_filter.mode == "box":
-            box = settings.body_filter.back if lidar == "back" else settings.body_filter.front
-            return apply_body_filter(scan, rotation, translation, box)
         points, removed = self._body_filter.filter_points(
             scan.points_array, rotation, translation, timestamp_ns, self._body_lookup
         )
@@ -259,12 +242,11 @@ class MappingFrontend:
             f"开始建图 lidar={settings.lio.lidar} imu={settings.lio.imu} "
             f"blind={settings.lio.blind:.2f} cube={settings.lio.cube_side_length:.0f} det={settings.lio.det_range:.0f} "
             f"filter_map={settings.lio.filter_size_map} filter_surf={settings.lio.filter_size_surf} "
-            f"body_filter={'on' if settings.body_filter.enabled else 'off'} "
-            f"mode={settings.body_filter.mode} "
+            f"body_filter={'on' if settings.body_filter.enabled else 'off'}"
             + (
-                f"urdf={settings.body_filter.urdf_file} padding={settings.body_filter.collision_threshold:.3f}m"
-                if settings.body_filter.mode == "urdf"
-                else f"front_box={_fmt_box(settings.body_filter.front)} back_box={_fmt_box(settings.body_filter.back)}"
+                f" urdf={settings.body_filter.urdf_file} padding={settings.body_filter.collision_threshold:.3f}m"
+                if settings.body_filter.enabled
+                else ""
             )
         )
 
@@ -346,14 +328,13 @@ class MappingFrontend:
                         except MissingBodyTransform as exc:
                             self._skip_missing_body_tf(exc)
                             continue
-                        scan, _, back_n = merge_back_into_front(
+                        scan, back_n = merge_back_into_front(
                             scan,
                             back_scan,
                             rotation_front=rotation_front,
                             translation_front=translation_front,
                             rotation_back=rotation_back,
                             translation_back=translation_back,
-                            body_box=None,  # Already filtered at the back lidar's own timestamp.
                             max_scan_duration_s=settings.lio.max_scan_duration,
                         )
                         body_removed += back_body_rm
