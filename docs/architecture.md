@@ -85,7 +85,7 @@ Python/NumPy 路径用于无扩展环境和原生算法的等价性验证。
 算法包可在自己的开发环境中独立验证，从算法仓库根目录执行：
 
 ```bash
-AGI_PYTHON=python bash scripts/run_tests.sh
+bash scripts/run_tests.sh
 ```
 
 算法测试覆盖配置往返、原生/参考计算、回环重建并发、时间完整性及包依赖边界。

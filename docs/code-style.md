@@ -15,7 +15,7 @@ fastlio2、grid_icp、robot_mapping 使用相同的 Ruff、clang-format 和检�
 ```bash
 python scripts/check_quality.py        # 只检查，适用于本地和 CI
 python scripts/check_quality.py --fix  # 格式化并应用安全 lint 修复
-AGI_PYTHON=python bash scripts/run_tests.sh
+bash scripts/run_tests.sh
 ```
 
 使用已安装本包 dev extra 的独立开发环境，创建方式见 [开发指南](development.md)。
@@ -26,7 +26,7 @@ AGI_PYTHON=python bash scripts/run_tests.sh
 
 检查范围是 src/、tests/、scripts/、tools/ 和 setup.py；
 C++ 检查范围是 csrc/ 和 tests/。
-third_party/、build/、dist/、wheelhouse/、artifacts/、运行环境及录包不参与格式整理。
+third_party/、build/、dist/、artifacts/、运行环境及录包不参与格式整理。
 Ruff 额外设置 force-exclude，避免手动传入第三方文件时意外改写。
 
 ## 排版与命名

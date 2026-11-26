@@ -18,73 +18,51 @@
 
 ## 安装
 
-命令都在仓库根目录执行，`python` 指要安装到的环境的解释器。没有环境时先建一个：
+### G2 工作区
+
+用[统一安装器](../g2_wzj_docs/ops/setup/environment.md#3-安装与更新)把本库和 FAST-LIO2
+可编辑安装到 `AGI_PYTHON`。安装包含 YAML 配置依赖和 C++ 射线扩展。
+安装器也会安装 `dist/` 内现有的本机回环 wheel。
 
 ```bash
-python3 -m venv ~/.venvs/robot-dev && . ~/.venvs/robot-dev/bin/activate
+"$AGI_PYTHON" -I -m robot_mapping doctor
+"$AGI_PYTHON" -I -m robot_mapping doctor --native --loop
 ```
 
-### 1. 系统依赖
+第一条查看实际启用的后端，第二条要求 LIO 和回环依赖都齐备。两条均可离线运行。
+
+### 独立项目
+
+需要 Python 3.10+、C++17 编译器和对应的 Python 开发头文件。从仓库根目录运行，
+`python` 指目标项目已激活的虚拟环境解释器。
 
 ```bash
-sudo apt-get install -y build-essential python3-dev
+python -m pip install -e '.[dev,runtime]'
+python -I -m robot_mapping doctor
 ```
 
-只用于编译可选的射线扩展；没有编译器时自动使用 Python/NumPy 实现。不需要设备 SDK。
-
-### 2. 安装
-
-```bash
-python -m pip install .
-python -m robot_mapping doctor
-```
-
-按需要的能力补装。`doctor` 只检查当前环境，不连接机器人。
-
-| 能力 | 安装 | 检查 |
-|---|---|---|
-| 基础算法、栅格、地图管理 | 已包含 | `doctor` |
-| YAML 配置 | `python -m pip install '.[runtime]'` | — |
-| LIO 与去畸变 | 按 [fastlio2 安装](../fastlio2/README.md#安装) 装进同一环境 | `doctor --native` |
-| 回环 | `python -m pip install --find-links /path/to/loop-wheels '.[loop]' pygicp`，wheel 构建见 [开发指南](docs/development.md#构建回环后端-wheel) | `doctor --loop` |
-
-### 3. 开发
-
-```bash
-python -m pip install -e '.[dev]'          # 需要 YAML 时用 '.[dev,runtime]'
-AGI_PYTHON=python bash scripts/run_tests.sh
-```
-
-| 改了什么 | 怎么生效 |
+| 能力 | 依赖 |
 |---|---|
-| Python 源码 | 重启调用进程 |
-| C++、头文件、`setup.py` | `python setup.py build_ext --inplace`，再重启调用进程 |
-| 依赖、`pyproject.toml` | 重新执行 `python -m pip install -e '.[dev]'` |
+| YAML 配置 | `[runtime]` |
+| LIO 与去畸变 | 同一环境中的 [FAST-LIO2](../fastlio2/README.md#安装) |
+| 回环 | `[loop]` 和补丁 FastVGICP，见[回环后端构建与安装](docs/development.md#构建回环后端-wheel) |
 
-`build_ext --inplace` 用当前环境编译，第一次使用前先装构建依赖：`python -m pip install 'setuptools>=68' wheel 'pybind11>=2.11'`。
-重编会替换 `src/robot_mapping/` 下的扩展，先停止正在使用它的进程。没装的可选后端，相应测试会跳过。
+需要基础算法时可用 `-e .`。构建射线扩展失败会中止安装。没有编译器时可显式设置
+`ROBOT_MAPPING_OPTIONAL_NATIVE=1` 允许使用 NumPy 后端，通过 `doctor` 的 `ray_backend` 确认实际结果。
 
-### 4. 离线 wheel
+### 重编和测试
 
-```bash
-python -m pip wheel --no-deps --wheel-dir dist .                          # 构建
-python -m pip install --no-index --find-links /path/to/wheels robot-mapping   # 安装
-```
-
-- wheel 只能装到 Python 版本、CPU 架构和系统都相同的机器；不含 FAST-LIO2 和回环后端，需另行提供。
-- `/path/to/wheels` 里要备齐所有依赖的 wheel。同版本覆盖安装加 `--force-reinstall --no-deps`。
-- 构建机没有网络时，先装好 setuptools、wheel、pybind11，再加 `--no-build-isolation`。
-
-### 5. 指定环境与卸载
+停止正在加载扩展的进程，在仓库根目录用目标环境的解释器执行。独立环境首次原地重编前，
+先在该环境安装 `pyproject.toml` 的构建依赖 `setuptools`、`wheel` 和 `pybind11`。
 
 ```bash
-/path/to/env/bin/python -m pip install .              # 不激活环境，直接指定解释器
-uv pip install --python /path/to/env/bin/python .     # uv 管理、没有 pip 的环境
-python -m pip uninstall robot-mapping
+"$AGI_PYTHON" setup.py build_ext --inplace
+"$AGI_PYTHON" -I -m robot_mapping doctor
+bash scripts/run_tests.sh
 ```
 
-普通安装和 wheel 安装是源码的副本，改源码后要重新安装。卸载不删除仓库和构建产物。
-更多开发和构建细节见 [开发指南](docs/development.md)。
+测试脚本读取 `AGI_PYTHON`。未安装的可选后端所对应的用例会跳过。
+Python 源码修改后重启调用进程。依赖或包元数据变化时重新运行安装入口。
 
 ## 项目边界
 

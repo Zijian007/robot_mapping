@@ -13,12 +13,13 @@
 
 ### 构建回环后端 wheel
 
-只有升级 GTSAM、FastVGICP 或 pybind11 时才需要重新编译，已有 wheel 可直接安装：
+目标机缺少兼容 wheel，或后端依赖变化时，从仓库根目录构建。已有匹配目标 Python、系统和架构的 wheel 可直接安装。
 
 ```bash
-AGI_PYTHON=/path/to/venv/bin/python bash scripts/build_loop_backends.sh [all|gtsam|fast-gicp]
+AGI_PYTHON=/path/to/venv/bin/python bash scripts/build_loop_backends.sh all
 ```
 
+- 也可以用 `gtsam` 或 `fast-gicp` 单独构建一个后端。
 - 源码和中间文件放在 `${XDG_CACHE_HOME:-~/.cache}/robot_mapping/loop-backends`（`WORK_DIR` 可覆盖），
   可随时删除；wheel 输出到 `dist/`（`OUTPUT` 可覆盖）。
 - GTSAM 4.2.2 由 `patch_gtsam.py` 改用解释器中的 pybind11 2.12+，版本标为 `4.2.2+numpy2.1`；
@@ -34,25 +35,17 @@ python -m robot_mapping doctor --native
 python -m robot_mapping doctor --loop
 ```
 
-## 源码开发
-
-在独立开发环境中安装可编辑源码和开发工具：
+在 G2 工作区，统一安装器读取本仓的 `dist/`。独立项目在已激活的目标环境中运行：
 
 ```bash
-python -m pip install -e '.[dev]'
-AGI_PYTHON=python bash scripts/run_tests.sh
+python -m pip install --find-links dist -e '.[loop]' pygicp==0.0.1+mapping.2
+python -I -m robot_mapping doctor --loop
 ```
 
-`run_tests.sh` 从本仓库读取源码，使用 `AGI_PYTHON` 指定的解释器（默认 `python3`），不安装依赖。
-需要 YAML 时改用 `python -m pip install -e '.[dev,runtime]'`。
-没有可选后端时，相应原生测试会跳过；验证相关改动时应安装对应后端。
-格式及类型约定见 [代码规范](code-style.md)，按改动影响范围选择必要检查。
-修改公共接口时，再检查实际调用方；GDK 应用的集成验证属于应用侧工作。
+## 源码开发
 
-## 构建 wheel
-
-构建、离线安装和改 C++ 后的重编命令见 [README](../README.md#安装)。没有射线扩展时仍可使用
-Python/NumPy 参考实现，原生专用测试会跳过。本包 wheel 不包含 FAST-LIO2、FastVGICP 或 GTSAM，使用方按需安装。
+可编辑安装、重编和测试见 [README](../README.md#安装)。
+修改公共接口时，核对调用方并按[代码规范](code-style.md)验证。
 
 ## 应用集成
 

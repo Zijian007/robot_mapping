@@ -2,6 +2,8 @@
 
 import os
 import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 import pybind11
@@ -15,16 +17,18 @@ def _usable_ccache() -> str | None:
     ccache = shutil.which("ccache")
     if not ccache:
         return None
-    cache_dir = Path(
-        os.environ.get("CCACHE_DIR")
-        or Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "ccache"
-    )
     try:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        probe = cache_dir / f".write-probe-{os.getpid()}"
-        probe.touch()
-        probe.unlink()
-    except OSError:
+        for setting in ("cache_dir", "temporary_dir"):
+            value = subprocess.check_output(
+                [ccache, "-k", setting], text=True, stderr=subprocess.DEVNULL
+            ).strip()
+            if not value:
+                return None
+            directory = Path(value)
+            directory.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryFile(dir=directory):
+                pass
+    except (OSError, subprocess.SubprocessError):
         return None
     return ccache
 
