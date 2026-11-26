@@ -125,8 +125,9 @@ G2 的初始 `base_link` 原点、水平航向和重力向上由
 
 ## 原生后端与代码入口
 
-可选 C++ 扩展 `_ray_native` 负责射线分组、2D 栅格遍历、3D 体素证据更新、
-点云预处理和本体 TF 校验，计算时释放 GIL。Python 管理栅格扩容、观测顺序、
+C++ 扩展 `_ray_native` 负责射线分组、2D 栅格遍历、3D 体素证据更新、
+点云预处理和本体 TF 校验，计算时释放 GIL。安装时编译失败即报错；没有 C++ 工具链的机器设 `ROBOT_MAPPING_OPTIONAL_NATIVE=1`
+允许跳过，运行时改用 NumPy 实现，`robot_mapping doctor` 的 `ray_backend` 显示实际后端。Python 管理栅格扩容、观测顺序、
 地图生命周期及回环；原生后端不读取设备。
 
 `VoxelStore` 持有体素和清理计数；融合栅格内核直接更新栅格数组。

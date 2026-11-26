@@ -56,7 +56,9 @@ setup(
             ],
             include_dirs=[pybind11.get_include()],
             language="c++",
-            optional=True,
+            # A failed native build must fail the install; silently falling back to the
+            # NumPy kernels changes performance. Opt out explicitly on toolchain-less hosts.
+            optional=bool(os.environ.get("ROBOT_MAPPING_OPTIONAL_NATIVE")),
             extra_compile_args=["-O3", "-std=c++17", "-ffp-contract=off"],
         )
     ],
