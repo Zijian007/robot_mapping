@@ -72,7 +72,17 @@ def test_load_shared_model_paths_and_keep_algorithm_settings_pure(tmp_path, monk
     monkeypatch.setenv("AGI_WS", str(tmp_path))
     models = tmp_path / "assets" / "robot_models"
     models.mkdir(parents=True)
-    (models / "model.yaml").write_text("urdf_file: share/robot.urdf\npackage_path: share\n")
+    (models / "model.yaml").write_text(
+        "package_path: share\n"
+        "chassis_file: chassis.yaml\n"
+        "body_file: body.yaml\n"
+        "default_variant: stellar_umi\n"
+        "variants:\n"
+        "  stellar_umi:\n"
+        "    urdf_file: share/robot.urdf\n"
+        "    identified_urdf_file: share/robot_identified.urdf\n"
+        "    srdf_file: share/robot.srdf\n"
+    )
     config = tmp_path / "mapping.yaml"
     config.write_text(
         "session: {maps_root: '${AGI_WS}/assets/maps/builds', live_http_port: 8080, live_png: false, "
@@ -84,6 +94,24 @@ def test_load_shared_model_paths_and_keep_algorithm_settings_pure(tmp_path, monk
     assert not hasattr(settings.online, "live_http_port")
     assert settings.body_filter.urdf_file == models / "share/robot.urdf"
     assert settings.body_filter.package_path == models / "share"
+
+
+@pytest.mark.parametrize(
+    "bad_manifest",
+    [
+        "urdf_file: share/robot.urdf\npackage_path: share\n",
+        "package_path: share\ndefault_variant: missing\nvariants:\n  a: {urdf_file: share/r.urdf}\n",
+        "package_path: share\ndefault_variant: a\nextra: 1\nvariants:\n  a: {urdf_file: share/r.urdf}\n",
+        "package_path: share\ndefault_variant: a\nvariants:\n  a: {urdf_file: share/r.urdf, bad: 1}\n",
+    ],
+)
+def test_robot_model_manifest_rejects_invalid_schema(tmp_path, bad_manifest):
+    model = tmp_path / "model.yaml"
+    model.write_text(bad_manifest)
+    config = tmp_path / "mapping.yaml"
+    config.write_text(f"body_filter: {{robot_model: '{model}'}}\n")
+    with pytest.raises(ValueError):
+        load_settings(config)
 
 
 def test_shared_robot_extrinsics_resolves_and_inlines_for_snapshots(tmp_path, monkeypatch):

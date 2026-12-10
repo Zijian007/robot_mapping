@@ -193,6 +193,39 @@ def resolve_robot_extrinsics(
     return merged
 
 
+def _resolve_robot_model(model_path: Path) -> tuple[Path, Path]:
+    fields = load_mapping_config(model_path)
+    required_top = {"package_path", "default_variant", "variants"}
+    allowed_top = required_top | {"chassis_file", "body_file"}
+    if not required_top.issubset(fields) or not set(fields).issubset(allowed_top):
+        raise ValueError(f"模型配置须包含 package_path、default_variant 和 variants：{model_path}")
+    package_rel = fields["package_path"]
+    default_variant = fields["default_variant"]
+    variants = fields["variants"]
+    if (
+        not isinstance(package_rel, str)
+        or not package_rel.strip()
+        or not isinstance(default_variant, str)
+        or not default_variant.strip()
+        or not isinstance(variants, Mapping)
+        or not variants
+    ):
+        raise ValueError(f"模型配置字段类型无效：{model_path}")
+    if default_variant not in variants:
+        raise ValueError(f"模型配置 default_variant={default_variant!r} 不在 variants 中：{model_path}")
+    allowed_variant = {"urdf_file", "identified_urdf_file", "srdf_file"}
+    for name, entry in variants.items():
+        if not isinstance(entry, Mapping) or not set(entry).issubset(allowed_variant):
+            raise ValueError(f"模型配置 variants.{name} 含非法字段：{model_path}")
+        if not isinstance(entry.get("urdf_file"), str) or not entry["urdf_file"].strip():
+            raise ValueError(f"模型配置 variants.{name} 缺少 urdf_file：{model_path}")
+    urdf_rel = variants[default_variant]["urdf_file"]
+    return (
+        _resource_path(urdf_rel, model_path.parent),
+        _resource_path(package_rel, model_path.parent),
+    )
+
+
 def settings_from_profile(profile: dict[str, Any], config_path: str | Path) -> MappingSettings:
     """Resolve algorithm domains once; caller-owned sections pass through schema checks."""
     defaults = algorithm_profile()
@@ -236,11 +269,7 @@ def settings_from_profile(profile: dict[str, Any], config_path: str | Path) -> M
     body_filter = resolved["body_filter"]
     if model := body_filter.pop("robot_model", None):
         model_path = _resource_path(model, config_path.parent)
-        model_fields = load_mapping_config(model_path)
-        if set(model_fields) != {"urdf_file", "package_path"}:
-            raise ValueError(f"模型配置须指定 urdf_file 和 package_path：{model_path}")
-        for key, value in model_fields.items():
-            body_filter[key] = _resource_path(value, model_path.parent)
+        body_filter["urdf_file"], body_filter["package_path"] = _resolve_robot_model(model_path)
     for key in ("urdf_file", "package_path"):
         body_filter[key] = _resource_path(body_filter.get(key, ""), config_path.parent)
     loop = online["loop"]
