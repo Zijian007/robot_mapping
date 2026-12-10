@@ -213,7 +213,7 @@ def _resolve_robot_model(model_path: Path) -> tuple[Path, Path]:
         raise ValueError(f"模型配置字段类型无效：{model_path}")
     if default_variant not in variants:
         raise ValueError(f"模型配置 default_variant={default_variant!r} 不在 variants 中：{model_path}")
-    allowed_variant = {"urdf_file", "identified_urdf_file", "srdf_file"}
+    allowed_variant = {"urdf_file", "identified_urdf_file", "srdf_file", "self_filter_envelopes"}
     for name, entry in variants.items():
         if not isinstance(entry, Mapping) or not set(entry).issubset(allowed_variant):
             raise ValueError(f"模型配置 variants.{name} 含非法字段：{model_path}")
