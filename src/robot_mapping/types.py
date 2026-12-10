@@ -1,18 +1,20 @@
-"""Owned sensor data, SI units, source-clock integer nanoseconds.
-
-Timestamps are never rewritten to host receive time. Arrays are copied on
-construction so SDK buffers may be reused without changing archived data.
-"""
+"""Owned sensor data, SI units, source-clock integer nanoseconds, and port protocols."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from numbers import Integral
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Protocol, TypedDict
 
 import numpy as np
 
+if TYPE_CHECKING:
+    from .fastlio import BackendScan
 
-def _ns(value, name, *, positive=False):
+
+def _ns(value: object, name: str, *, positive: bool = False) -> int:
     if isinstance(value, bool) or not isinstance(value, Integral):
         raise ValueError(f"{name} must be integer nanoseconds")
     if value < (1 if positive else 0) or value > np.iinfo(np.int64).max:
@@ -20,7 +22,7 @@ def _ns(value, name, *, positive=False):
     return int(value)
 
 
-def _owned(value, dtype, shape, name):
+def _owned(value: object, dtype: object, shape: tuple[int, ...], name: str) -> np.ndarray:
     array = np.array(value, dtype=dtype, copy=True)
     if array.shape != shape or not np.isfinite(array).all():
         raise ValueError(f"{name} must have shape {shape} and finite values")
@@ -28,7 +30,7 @@ def _owned(value, dtype, shape, name):
     return array
 
 
-def _integer_times(value, name):
+def _integer_times(value: object, name: str) -> np.ndarray:
     raw = np.asarray(value)
     if raw.ndim != 1 or (raw.size and raw.dtype.kind not in "iu"):
         raise ValueError(f"{name} must be a one-dimensional integer array")
@@ -49,7 +51,7 @@ class LidarScan:
     point_offsets_ns: np.ndarray
     intensity: np.ndarray | None = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if not all(
             isinstance(v, str) and v for v in (self.sensor_id, self.frame_id, self.clock_id)
         ):
@@ -72,7 +74,7 @@ class LidarScan:
         object.__setattr__(self, "intensity", _owned(values, np.float32, (count,), "intensity"))
 
     @property
-    def end_ns(self):
+    def end_ns(self) -> int:
         return self.begin_ns + self.duration_ns
 
 
@@ -84,7 +86,7 @@ class ImuBatch:
     angular_velocity: np.ndarray  # rad/s
     linear_acceleration: np.ndarray  # m/s^2
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if not self.frame_id or not self.clock_id:
             raise ValueError("frame_id and clock_id are required")
         stamps = _integer_times(self.timestamps_ns, "timestamps_ns")
@@ -96,5 +98,58 @@ class ImuBatch:
                 self, name, _owned(getattr(self, name), np.float64, (len(stamps), 3), name)
             )
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.timestamps_ns)
+
+
+@dataclass(frozen=True)
+class SensorFrame:
+    """Atomic single-step input bundle produced by a live or replay SensorSource."""
+
+    primary_scan: LidarScan
+    imu_batch: ImuBatch | None = None
+    auxiliary_scans: Mapping[str, LidarScan] = field(default_factory=dict)
+    joint_positions: Mapping[str, float] | None = None
+
+    def __post_init__(self) -> None:
+        aux = dict(self.auxiliary_scans)
+        for name, scan in aux.items():
+            if not isinstance(name, str) or not name or scan.sensor_id != name:
+                raise ValueError(f"auxiliary_scans key {name!r} does not match scan.sensor_id")
+        object.__setattr__(self, "auxiliary_scans", MappingProxyType(aux))
+        if self.joint_positions is not None:
+            joints = {str(k): float(v) for k, v in self.joint_positions.items()}
+            object.__setattr__(self, "joint_positions", MappingProxyType(joints))
+
+
+class _LioState(TypedDict):
+    status: str
+    stamp: float
+
+
+class LioResult(_LioState, total=False):
+    """Only scan_to_map with lidar_update_valid=True may contribute to a map."""
+
+    lidar_update_valid: bool
+    position: Sequence[float] | np.ndarray
+    orientation_xyzw: Sequence[float] | np.ndarray
+    scan_body_points: np.ndarray
+    scan_body_rays: np.ndarray  # (N, 6), deskewed origin and measured endpoint in IMU axes
+    matched_points: int
+    map_points: int
+    mean_abs_residual: float
+
+
+class SensorSource(Protocol):
+    @property
+    def exhausted(self) -> bool: ...
+    def open(self) -> None: ...
+    def next_frame(self, timeout_s: float) -> SensorFrame | None: ...
+    def close(self) -> None: ...
+
+
+class LioBackend(Protocol):
+    """Algorithm backend operating on normalized scans and an (N, 7) IMU array."""
+
+    def process(self, scan: BackendScan, imu: np.ndarray) -> LioResult: ...
+    def reset(self) -> None: ...

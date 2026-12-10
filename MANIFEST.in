@@ -1,2 +1,2 @@
-include csrc/grid_update.hpp
-include csrc/point_preprocess.hpp
+include README.md pyproject.toml setup.py
+recursive-include csrc *.cpp *.hpp

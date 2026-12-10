@@ -1,4 +1,4 @@
-"""Optional standalone ray kernels; no PCL, Eigen, SDK or LIO dependency."""
+"""Mandatory standalone C++17 ray, voxel, and URDF FK self-filter kernels."""
 
 import os
 import shutil
@@ -12,7 +12,7 @@ from setuptools.command.build_ext import build_ext
 
 
 def _usable_ccache() -> str | None:
-    if os.environ.get("ROBOT_MAPPING_NO_CCACHE"):
+    if os.environ.get("ROBOT_MAPPING_NO_CCACHE") or os.environ.get("CCACHE_DISABLE"):
         return None
     ccache = shutil.which("ccache")
     if not ccache:
@@ -34,12 +34,11 @@ def _usable_ccache() -> str | None:
 
 
 class CcacheBuildExt(build_ext):
-    """Wrap C++ compilation with ccache when installed and writable, unless disabled."""
+    """Wrap C++ compilation with ccache when installed and writable."""
 
     def build_extensions(self) -> None:
         ccache = _usable_ccache()
         if ccache:
-            # Allow cache hits across ephemeral `pip wheel` temp directories.
             os.environ.setdefault("CCACHE_NOHASHDIR", "1")
             for attr in ("compiler_cxx", "compiler_so", "compiler_so_cxx"):
                 command = getattr(self.compiler, attr, None)
@@ -54,16 +53,12 @@ setup(
             "robot_mapping._ray_native",
             ["csrc/ray_native.cpp"],
             depends=[
-                "csrc/grid_update.hpp",
-                "csrc/point_preprocess.hpp",
-                "csrc/polar_update.hpp",
+                "csrc/polar_grid.hpp",
+                "csrc/urdf_self_filter.hpp",
             ],
             include_dirs=[pybind11.get_include()],
             language="c++",
-            # A failed native build must fail the install; silently falling back to the
-            # NumPy kernels changes performance. Opt out explicitly on toolchain-less hosts.
-            optional=bool(os.environ.get("ROBOT_MAPPING_OPTIONAL_NATIVE")),
-            extra_compile_args=["-O3", "-std=c++17", "-ffp-contract=off"],
+            extra_compile_args=["-O3", "-std=c++17"],
         )
     ],
     cmdclass={"build_ext": CcacheBuildExt},

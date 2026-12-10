@@ -1,7 +1,7 @@
 """Install a wheel in a temporary target and exercise it outside the source tree.
 
-Uses the caller interpreter's existing dependencies, never installs dependencies
-or changes its environment. Native loop regression runs separately.
+Uses the caller interpreter's existing dependencies; never installs dependencies
+or changes its environment.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import zipfile
 from pathlib import Path
 
 
-def main():
+def main() -> None:
     if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--native"):
         raise SystemExit(
             "Usage: python scripts/verify_wheel.py dist/robot_mapping-*.whl [--native]"
@@ -23,24 +23,17 @@ def main():
     wheel = Path(sys.argv[1]).resolve(strict=True)
     with zipfile.ZipFile(wheel) as archive:
         names = archive.namelist()
-        assert not any(
-            "g2_omnipicker" in name or name.endswith("adapters/gdk.py") for name in names
-        )
         for forbidden in (
-            "robot_mapping/api.py",
-            "robot_mapping/session_run.py",
+            "g2_omnipicker",
+            "g2_t2_crs",
+            "robot_mapping/resources/",
             "robot_mapping/adapters/",
             "robot_mapping/storage/",
             "robot_mapping/view/",
         ):
-            assert not any(
-                name.startswith(forbidden) or name.endswith(forbidden) for name in names
-            ), forbidden
-        assert "robot_mapping/resources/generic.json" in names
-        assert "robot_mapping/resources/user.json" in names
-        generic = json.loads(archive.read("robot_mapping/resources/generic.json"))
-        assert "robot" not in generic and "source" not in generic
-        assert generic["lio"]["filter_size_map"] == 0.15
+            assert not any(forbidden in name for name in names), forbidden
+        assert any("_ray_native" in name for name in names), "missing compiled _ray_native"
+
     with tempfile.TemporaryDirectory(prefix="robot-mapping-wheel-") as scratch:
         root = Path(scratch)
         target = root / "site"
@@ -62,52 +55,50 @@ def main():
         script = r"""
 import importlib, importlib.abc, json, sys
 from pathlib import Path
+import numpy as np
+
 target = Path(sys.argv[1])
 sys.path.insert(0, str(target))
+
 class NoApplication(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split('.')[0] in {'move_odom','wholebody','agibot_gdk','robot_mapping_gdk'}:
-            raise AssertionError('Application dependency: '+fullname)
+        if fullname.split('.')[0] in {'move_odom', 'wholebody', 'agibot_gdk', 'robot_mapping_gdk', 'robot_hal'}:
+            raise AssertionError('Application dependency: ' + fullname)
+
 sys.meta_path.insert(0, NoApplication())
+
 import robot_mapping
+from robot_mapping.capabilities import check_environment, kernels
+from robot_mapping.online_map import OnlineMap, SE3Pose
+
 assert Path(robot_mapping.__file__).is_relative_to(target)
-from robot_mapping.core.online_map import OnlineMap
-from robot_mapping.core.map_types import SE3Pose
-from robot_mapping.filters.body_filter import BodyBox
-from robot_mapping.filters.urdf_filter import UrdfBodyFilter
-from robot_mapping.types import LidarScan, ImuBatch
-from robot_mapping.cli import main
-import numpy as np
+assert kernels.API_VERSION == 11
+
 mapping = OnlineMap()
-assert mapping.ingest_local_points(SE3Pose((0,0,0),(0,0,0,1)), [[2.,2.,.5]])
+rays = np.array([[0.0, 0.0, 0.5, 2.0, 2.0, 0.5]], dtype=np.float64)
+assert mapping.ingest_local_points(SE3Pose((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0)), [[2.0, 2.0, 0.5]], rays=rays, stamp=1.0)
+assert mapping.ingest_local_points(SE3Pose((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0)), [[2.0, 2.0, 0.5]], rays=rays, stamp=2.5)
 assert mapping.grid.occupied_count() == 1
-assert not ({'gtsam','pygicp','fastlio2','scipy','PIL','matplotlib'} & set(sys.modules))
+assert not ({'gtsam', 'pygicp', 'fastlio2', 'scipy', 'PIL', 'matplotlib'} & set(sys.modules))
+
 model = Path('robot.urdf')
 model.write_text('<robot name="test"><link name="base_link"><collision><geometry><box size="1 1 1"/></geometry></collision></link></robot>')
-body = UrdfBodyFilter(model, Path('.'), .1)
-kept, removed = body.filter_points(np.array([[0.,0.,0.],[2.,2.,2.]]), np.eye(3), np.zeros(3), 1,
-                                 lambda *_: np.eye(4))
-assert removed == 1 and len(kept) == 1
-assert main(['doctor']) == 0
-for name in ('robot_mapping.api','robot_mapping.adapters','robot_mapping.storage','robot_mapping.view'):
-    try:
-        importlib.import_module(name)
-    except ModuleNotFoundError:
-        pass
-    else:
-        raise AssertionError('application module still present: '+name)
+fk = kernels.UrdfSelfFilterKinematics(str(model), '.', 0.04, [])
+pts = np.array([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0], [2.0, 2.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0]], dtype=np.float32)
+kept, removed, missing = fk.filter_points(pts, np.eye(4), {})
+assert removed == 1 and len(kept) == 1 and not missing
+
 values, spec = mapping.snapshot_grid()
 assert values.shape == (spec.height, spec.width)
-assert not ({'move_odom','wholebody','agibot_gdk','robot_mapping_gdk'} & set(sys.modules))
+
 if sys.argv[2] == '--native':
-    from robot_mapping.backends.ray_native import kernels
-    assert kernels is not None, 'native validation requires compiled ray kernels'
-    assert kernels.API_VERSION >= 7
-    assert mapping.voxels._native_store is not None
-    assert main(['doctor','--native','--loop']) == 0
-print(json.dumps({'wheel_import': str(robot_mapping.__file__),
-                  'isolated_core': 'PASS', 'cli': 'PASS',
-                  'native_doctor': 'PASS' if sys.argv[2]=='--native' else 'NOT_REQUESTED'}))
+    check_environment(require_native=True, require_loop=True)
+
+print(json.dumps({
+    'wheel_import': str(robot_mapping.__file__),
+    'isolated_core': 'PASS',
+    'native_doctor': 'PASS' if sys.argv[2] == '--native' else 'NOT_REQUESTED',
+}))
 """
         native = "--native" if len(sys.argv) == 3 else ""
         result = subprocess.run(

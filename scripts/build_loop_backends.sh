@@ -3,7 +3,7 @@
 #   GTSAM 4.2.2 with NumPy-2-capable pybind11 bindings (patch_gtsam.py)
 #   FastVGICP with the convergence/GIL binding patch (patch_fast_gicp.py)
 # Never installs into the selected interpreter; the wheels are verified from a
-# temporary target with `robot_mapping doctor --loop`.
+# temporary target with `robot_mapping.capabilities.check_environment(require_loop=True)`.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="${AGI_PYTHON:-python3}"
@@ -131,5 +131,6 @@ if command -v uv >/dev/null 2>&1; then
 else
   PYTHONPATH= "${PY}" -m pip install --quiet --no-index --no-deps --target "${CHECK}" "${WHEELS[@]}"
 fi
-PYTHONPATH="${CHECK}:${ROOT}/src" OPENBLAS_NUM_THREADS=1 "${PY}" -m robot_mapping doctor --loop
+PYTHONPATH="${CHECK}:${ROOT}/src" OPENBLAS_NUM_THREADS=1 "${PY}" -c \
+  'import json; from robot_mapping.capabilities import check_environment; print(json.dumps(check_environment(require_loop=True)))'
 printf '[loop-backends] verified wheel: %s\n' "${WHEELS[@]}"

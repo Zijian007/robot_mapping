@@ -1,4 +1,4 @@
-"""SE3 helpers shared by online map / pose graph / loop closure."""
+"""SE(3) helpers shared by mapper, online map, pose graph, and loop closure."""
 
 from __future__ import annotations
 
@@ -8,27 +8,32 @@ from collections.abc import Sequence
 import numpy as np
 
 
-def gravity_aligned_frame(up, forward, origin=(0.0, 0.0, 0.0)) -> np.ndarray:
+def gravity_aligned_frame(
+    up: Sequence[float] | np.ndarray,
+    forward: Sequence[float] | np.ndarray,
+    origin: Sequence[float] | np.ndarray = (0.0, 0.0, 0.0),
+) -> np.ndarray:
     """Return output_from_input from three vectors expressed in input axes.
 
-    +Z follows up; +X follows the horizontal projection of forward. The caller
-    supplies the origin and reference vectors; no robot frame is assumed.
+    +Z follows up; +X follows the horizontal projection of forward.
     """
-    up = np.array(up, dtype=np.float64, copy=True)
-    forward = np.array(forward, dtype=np.float64, copy=True)
-    origin = np.asarray(origin, dtype=np.float64)
-    if any(v.shape != (3,) or not np.isfinite(v).all() for v in (up, forward, origin)):
+    up_v = np.array(up, dtype=np.float64, copy=True)
+    fwd_v = np.array(forward, dtype=np.float64, copy=True)
+    org_v = np.asarray(origin, dtype=np.float64)
+    if any(v.shape != (3,) or not np.isfinite(v).all() for v in (up_v, fwd_v, org_v)):
         raise ValueError("frame vectors must be finite 3-vectors")
-    if np.linalg.norm(up) < 1e-6:
+    up_norm = float(np.linalg.norm(up_v))
+    if up_norm < 1e-6:
         raise ValueError("cannot determine up direction")
-    up /= np.linalg.norm(up)
-    forward -= up * np.dot(forward, up)
-    if np.linalg.norm(forward) < 1e-6:
+    up_v /= up_norm
+    fwd_v -= up_v * float(np.dot(fwd_v, up_v))
+    fwd_norm = float(np.linalg.norm(fwd_v))
+    if fwd_norm < 1e-6:
         raise ValueError("cannot determine horizontal heading")
-    forward /= np.linalg.norm(forward)
-    mat = np.eye(4)
-    mat[:3, :3] = np.stack([forward, np.cross(up, forward), up])
-    mat[:3, 3] = -mat[:3, :3] @ origin
+    fwd_v /= fwd_norm
+    mat = np.eye(4, dtype=np.float64)
+    mat[:3, :3] = np.stack([fwd_v, np.cross(up_v, fwd_v), up_v])
+    mat[:3, 3] = -mat[:3, :3] @ org_v
     return mat
 
 
@@ -90,9 +95,7 @@ def transform_points(mat: np.ndarray, pts: np.ndarray) -> np.ndarray:
         return np.empty((0, 3), dtype=np.float64)
     if arr.ndim != 2 or arr.shape[1] < 3:
         raise ValueError("points must be (N, >=3)")
-    r = mat[:3, :3]
-    t = mat[:3, 3]
-    return (arr[:, :3] @ r.T) + t
+    return (arr[:, :3] @ mat[:3, :3].T) + mat[:3, 3]
 
 
 def se3_translation_norm(mat: np.ndarray) -> float:
@@ -100,7 +103,5 @@ def se3_translation_norm(mat: np.ndarray) -> float:
 
 
 def se3_rotation_angle(mat: np.ndarray) -> float:
-    r = mat[:3, :3]
-    cos_theta = float((np.trace(r) - 1.0) * 0.5)
-    cos_theta = max(-1.0, min(1.0, cos_theta))
-    return float(math.acos(cos_theta))
+    cos_theta = float((np.trace(mat[:3, :3]) - 1.0) * 0.5)
+    return float(math.acos(max(-1.0, min(1.0, cos_theta))))

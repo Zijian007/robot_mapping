@@ -1,73 +1,42 @@
-"""GTSAM Pose3 / iSAM2 pose-graph backend for online mapping loop closure."""
+"""GTSAM Pose3 / iSAM2 pose-graph backend with distance-scaled odometry factors."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import math
 from typing import Any
 
 import numpy as np
 
-from robot_mapping.core.pose_math import is_se3
-
 from .capabilities import load_gtsam
-
-
-@dataclass(frozen=True)
-class PoseGraphNoise:
-    odom_sigmas: tuple[float, float, float, float, float, float] = (
-        0.05,
-        0.05,
-        0.05,
-        0.02,
-        0.02,
-        0.02,
-    )
-    loop_sigmas: tuple[float, float, float, float, float, float] = (
-        0.1,
-        0.1,
-        0.1,
-        0.05,
-        0.05,
-        0.05,
-    )
-    prior_sigmas: tuple[float, float, float, float, float, float] = (
-        1e-4,
-        1e-4,
-        1e-4,
-        1e-4,
-        1e-4,
-        1e-4,
-    )
-
-    def __post_init__(self):
-        for values in (self.odom_sigmas, self.loop_sigmas, self.prior_sigmas):
-            array = np.asarray(values)
-            if array.shape != (6,) or not np.isfinite(array).all() or np.any(array <= 0):
-                raise ValueError(
-                    "Pose3 noise needs six finite positive sigmas (rotation, translation)"
-                )
+from .pose_math import is_se3, se3_translation_norm
+from .settings import LoopSettings
 
 
 class PoseGraphBackend:
     """Thin wrapper: nodes = Pose3, odom/loop = BetweenFactorPose3, solver = iSAM2."""
 
-    def __init__(self, noise: PoseGraphNoise | None = None) -> None:
+    def __init__(
+        self,
+        settings: LoopSettings | None = None,
+        *,
+        reference_step_m: float = 0.5,
+    ) -> None:
         gtsam = load_gtsam()
-
+        cfg = settings or LoopSettings()
         self._gtsam = gtsam
-        self.noise = noise or PoseGraphNoise()
+        self.cfg = cfg
+        self._ref_step_m = max(1e-3, float(reference_step_m))
+        self._base_odom_sigmas = np.asarray(
+            (*cfg.odom_rot_sigmas_rad, *cfg.odom_trans_sigmas_m), dtype=np.float64
+        )
+        loop_sigmas = np.asarray(
+            (*cfg.loop_rot_sigmas_rad, *cfg.loop_trans_sigmas_m), dtype=np.float64
+        )
         self._params = gtsam.ISAM2Params()
         self._params.setRelinearizeThreshold(0.1)
         self._isam = gtsam.ISAM2(self._params)
-        self._odom_noise = gtsam.noiseModel.Diagonal.Sigmas(
-            np.asarray(self.noise.odom_sigmas, dtype=np.float64)
-        )
-        self._loop_noise = gtsam.noiseModel.Diagonal.Sigmas(
-            np.asarray(self.noise.loop_sigmas, dtype=np.float64)
-        )
-        self._prior_noise = gtsam.noiseModel.Diagonal.Sigmas(
-            np.asarray(self.noise.prior_sigmas, dtype=np.float64)
-        )
+        self._loop_noise = gtsam.noiseModel.Diagonal.Sigmas(loop_sigmas)
+        self._prior_noise = gtsam.noiseModel.Diagonal.Sigmas(np.full(6, 1e-4, dtype=np.float64))
         self._n_nodes = 0
 
     def reset(self) -> None:
@@ -83,8 +52,12 @@ class PoseGraphBackend:
             raise ValueError("invalid SE3 factor measurement")
         return self._gtsam.Pose3(np.asarray(mat, dtype=np.float64))
 
+    def _scaled_odom_noise(self, relative_to_prev: np.ndarray) -> Any:
+        step_m = se3_translation_norm(relative_to_prev)
+        scale = math.sqrt(max(step_m / self._ref_step_m, 0.25))
+        return self._gtsam.noiseModel.Diagonal.Sigmas(self._base_odom_sigmas * scale)
+
     def add_keyframe(self, world_T_body: np.ndarray, *, relative_to_prev: np.ndarray | None) -> int:
-        """Insert node. relative_to_prev is T_{k-1}_k when k>0."""
         gtsam = self._gtsam
         idx = self._n_nodes
         graph = gtsam.NonlinearFactorGraph()
@@ -97,17 +70,13 @@ class PoseGraphBackend:
             if relative_to_prev is None:
                 raise ValueError("relative_to_prev required for keyframe > 0")
             between = self._pose3_from_matrix(relative_to_prev)
-            graph.add(gtsam.BetweenFactorPose3(idx - 1, idx, between, self._odom_noise))
+            noise = self._scaled_odom_noise(relative_to_prev)
+            graph.add(gtsam.BetweenFactorPose3(idx - 1, idx, between, noise))
         self._isam.update(graph, values)
         self._n_nodes = idx + 1
         return idx
 
-    def add_loop(
-        self,
-        i: int,
-        j: int,
-        T_i_j: np.ndarray,
-    ) -> None:
+    def add_loop(self, i: int, j: int, T_i_j: np.ndarray) -> None:
         if i < 0 or j < 0 or i >= self._n_nodes or j >= self._n_nodes:
             raise IndexError(f"loop indices out of range: {i}, {j}, n={self._n_nodes}")
         gtsam = self._gtsam
