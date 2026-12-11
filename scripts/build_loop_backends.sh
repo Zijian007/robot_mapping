@@ -109,7 +109,6 @@ if [[ "${MODE}" == all || "${MODE}" == fast-gicp ]]; then
   if [[ ! -d "${FGICP_SRC}/.git" ]]; then
     git clone https://github.com/SMRT-AIST/fast_gicp.git "${FGICP_SRC}"
     git -C "${FGICP_SRC}" checkout "${FGICP_REV}"
-    git -C "${FGICP_SRC}" submodule update --init --recursive
   fi
   [[ "$(git -C "${FGICP_SRC}" rev-parse HEAD)" == "${FGICP_REV}" ]] || {
     echo "Unsupported fast_gicp revision; expected ${FGICP_REV}" >&2; exit 1;
