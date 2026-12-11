@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,8 +38,22 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="robot-mapping-wheel-") as scratch:
         root = Path(scratch)
         target = root / "site"
-        subprocess.run(
+        uv_bin = shutil.which("uv")
+        install_cmd = (
             [
+                uv_bin,
+                "pip",
+                "install",
+                "--no-index",
+                "--no-deps",
+                "--python",
+                sys.executable,
+                "--target",
+                str(target),
+                str(wheel),
+            ]
+            if uv_bin
+            else [
                 sys.executable,
                 "-m",
                 "pip",
@@ -48,10 +63,9 @@ def main() -> None:
                 "--target",
                 str(target),
                 str(wheel),
-            ],
-            check=True,
-            cwd=root,
+            ]
         )
+        subprocess.run(install_cmd, check=True, cwd=root)
         script = r"""
 import importlib, importlib.abc, json, sys
 from pathlib import Path

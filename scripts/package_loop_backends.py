@@ -116,8 +116,24 @@ def fix_gtsam_numpy_requirement(info):
 
 
 def package_gtsam(source, build, output, work):
-    subprocess.run(
-        [
+    raw_dir = work / "raw"
+    uv_bin = shutil.which("uv")
+    if uv_bin:
+        cmd = [
+            uv_bin,
+            "build",
+            "--wheel",
+            "--no-build-isolation",
+            "--offline",
+            "--no-build-logs",
+            "--python",
+            sys.executable,
+            "--out-dir",
+            str(raw_dir),
+            str(build / "python"),
+        ]
+    else:
+        cmd = [
             sys.executable,
             "-m",
             "pip",
@@ -127,12 +143,11 @@ def package_gtsam(source, build, output, work):
             "--no-build-isolation",
             "--quiet",
             "--wheel-dir",
-            str(work / "raw"),
+            str(raw_dir),
             str(build / "python"),
-        ],
-        check=True,
-    )
-    raw = only((work / "raw").glob("gtsam-*.whl"), "GTSAM binding wheel")
+        ]
+    subprocess.run(cmd, check=True)
+    raw = only(raw_dir.glob("gtsam-*.whl"), "GTSAM binding wheel")
     subprocess.run(
         [sys.executable, "-m", "wheel", "unpack", str(raw), "--dest", str(work)],
         check=True,
