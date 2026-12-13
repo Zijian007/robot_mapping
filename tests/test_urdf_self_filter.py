@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 
 import numpy as np
@@ -71,7 +72,8 @@ def test_tight_obb_does_not_over_inflate_when_rotated_and_base_link_stays_unpadd
 
 
 def test_real_g2_robot_model_loads_stl_meshes_and_gripper_envelopes() -> None:
-    model_yaml = Path("/home/agi/assets/robot_models/g2_t2_crs/model.yaml")
+    ws = Path(os.environ.get("AGI_WS") or Path(__file__).resolve().parents[2])
+    model_yaml = ws / "assets/robot_models/g2_t2_crs/model.yaml"
     if not model_yaml.is_file():
         pytest.skip("G2 shared assets not present on this machine")
     manifest = yaml.safe_load(model_yaml.read_text(encoding="utf-8"))
