@@ -77,14 +77,23 @@ def test_real_g2_robot_model_loads_stl_meshes_and_gripper_envelopes() -> None:
     if not model_yaml.is_file():
         pytest.skip("G2 shared assets not present on this machine")
     manifest = yaml.safe_load(model_yaml.read_text(encoding="utf-8"))
-    variant = manifest["variants"][manifest["default_variant"]]
-    urdf_path = model_yaml.parent / variant["urdf_file"]
     pkg_path = model_yaml.parent / manifest["package_path"]
-    envelopes = [
-        (e["link"], e["center_m"], e["half_extents_m"])
-        for e in variant.get("self_filter_envelopes", [])
-    ]
-    fk = kernels.UrdfSelfFilterKinematics(str(urdf_path), str(pkg_path), 0.04, envelopes)
-    assert fk.bound_count >= len(envelopes) + 10
-    zero_joints = {name: 0.0 for name in fk.required_joints}
-    assert fk.missing_joints(zero_joints) == []
+    assert set(manifest["variants"]) == {
+        "base",
+        "base_basket",
+        "omnipicker",
+        "omnipicker_basket",
+        "umi",
+        "umi_basket",
+    }
+    for vname, variant in manifest["variants"].items():
+        urdf_path = model_yaml.parent / variant["urdf_file"]
+        gripper_cfg = manifest["grippers"][variant["gripper"]]
+        envelopes = [
+            (e["link"], e["center_m"], e["half_extents_m"])
+            for e in gripper_cfg.get("self_filter_envelopes", [])
+        ]
+        fk = kernels.UrdfSelfFilterKinematics(str(urdf_path), str(pkg_path), 0.04, envelopes)
+        assert fk.bound_count >= len(envelopes) + 10, f"variant {vname} bound count too small"
+        zero_joints = {name: 0.0 for name in fk.required_joints}
+        assert fk.missing_joints(zero_joints) == []
