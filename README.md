@@ -23,6 +23,7 @@
 
 ```bash
 "$AGI_PYTHON" setup.py build_ext --inplace
+"$AGI_PYTHON" -B "$PWD/scripts/smoke_native.py"
 bash ../robot_mapping_gdk/scripts/run.sh doctor
 AGI_PYTHON="$AGI_PYTHON" bash scripts/run_tests.sh
 ```
