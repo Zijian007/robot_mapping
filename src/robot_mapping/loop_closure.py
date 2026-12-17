@@ -134,7 +134,7 @@ def select_spatially_thinned_candidates(
 
 
 class AsyncLoopWorker:
-    """Bounded asynchronous loop detector that thins backlog spatially instead of dropping junctions."""
+    """Process queries in order, with optional backlog thinning."""
 
     def __init__(
         self,
@@ -142,8 +142,11 @@ class AsyncLoopWorker:
         config: LoopSettings,
         *,
         align_fn: AlignFunction | None = None,
+        deterministic: bool = False,
     ) -> None:
         self._api = api
+        self._deterministic = deterministic
+        self._cancelled = False
         self.config = config
         self._align_fn = align_fn if align_fn is not None else FastVGICPBackend()
         self._pending: deque[int] = deque()
@@ -161,20 +164,30 @@ class AsyncLoopWorker:
             return
         with self._condition:
             self._closing = False
+            self._cancelled = False
         self._thread = threading.Thread(target=self._run, name="mapping-loop", daemon=True)
         self._thread.start()
 
-    def stop(self) -> None:
+    def stop(self, *, drain: bool = False, timeout: float = 30.0) -> None:
         with self._condition:
+            if drain and self._pending and self._thread is None:
+                self.start()
             self._closing = True
-            self._pending.clear()
+            if not drain:
+                self._cancelled = True
+                self._pending.clear()
             self._condition.notify_all()
-        self._api.cancel_pending_loops()
-        if self._thread is not None:
-            self._thread.join(timeout=30.0)
-            if self._thread.is_alive():
-                raise RuntimeError("loop worker did not stop within 30 seconds")
-            self._thread = None
+        if not drain:
+            self._api.cancel_pending_loops()
+        if self._thread is None:
+            return
+        self._thread.join(timeout=timeout)
+        if self._thread.is_alive():
+            if drain:
+                self.stop(timeout=timeout)
+                raise TimeoutError("loop worker drain timed out, remaining loops cancelled")
+            raise TimeoutError("loop worker did not stop after cancellation")
+        self._thread = None
 
     def submit(self, keyframe_id: int) -> None:
         if not self.config.enabled:
@@ -185,7 +198,7 @@ class AsyncLoopWorker:
             self._pending.append(int(keyframe_id))
             # Bound backlog to 64 representative keyframes via even stride decimation
             # so narrow revisited junctions are retained rather than wiped out.
-            if len(self._pending) > 64:
+            if not self._deterministic and len(self._pending) > 64:
                 items = list(self._pending)
                 self._pending = deque(items[::2] + ([items[-1]] if len(items) % 2 == 0 else []))
             self._condition.notify_all()
@@ -193,7 +206,7 @@ class AsyncLoopWorker:
     def wait_idle(self, timeout: float | None = None) -> bool:
         with self._condition:
             return self._condition.wait_for(
-                lambda: self._closing or (not self._pending and not self._busy),
+                lambda: not self._pending and not self._busy,
                 timeout=timeout,
             )
 
@@ -201,7 +214,7 @@ class AsyncLoopWorker:
         with self._condition:
             while not self._pending and not self._closing:
                 self._condition.wait()
-            if self._closing or not self._pending:
+            if not self._pending:
                 return None
             query_id = self._pending.popleft()
             self._busy = True
@@ -217,18 +230,17 @@ class AsyncLoopWorker:
             try:
                 snapshot = self._api.loop_snapshot()
                 if snapshot is not None and query_id < len(snapshot.poses):
-                    with self._condition:
-                        has_backlog = bool(self._pending)
-                    q_pos = snapshot.poses[query_id][:3, 3]
-                    # Skip closely spaced backlog queries only when newer queries are queued,
-                    # always keeping queries separated by >= min_candidate_spacing_m.
-                    if (
-                        has_backlog
-                        and last_checked_pos is not None
-                        and float(np.sum((q_pos - last_checked_pos) ** 2)) < min_query_step_sq
-                    ):
-                        continue
-                    last_checked_pos = q_pos.copy()
+                    if not self._deterministic:
+                        with self._condition:
+                            has_backlog = bool(self._pending)
+                        q_pos = snapshot.poses[query_id][:3, 3]
+                        if (
+                            has_backlog
+                            and last_checked_pos is not None
+                            and float(np.sum((q_pos - last_checked_pos) ** 2)) < min_query_step_sq
+                        ):
+                            continue
+                        last_checked_pos = q_pos.copy()
                     self._process(query_id, snapshot)
             except Exception as exc:
                 self.last_error = f"{type(exc).__name__}: {exc}"
@@ -254,7 +266,7 @@ class AsyncLoopWorker:
         )
         best: LoopMatch | None = None
         for cand in candidates:
-            if self._closing or not self._api.loop_snapshot_current(snapshot):
+            if self._cancelled or not self._api.loop_snapshot_current(snapshot):
                 return
             c_pose = snapshot.poses[cand]
             init = relative_se3(c_pose, q_pose)
@@ -310,7 +322,7 @@ class AsyncLoopWorker:
 
         if (
             best is not None
-            and not self._closing
+            and not self._cancelled
             and self._api.loop_snapshot_current(snapshot)
             and self._api.accept_loop(best)
         ):

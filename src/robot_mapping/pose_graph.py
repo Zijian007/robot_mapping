@@ -8,8 +8,23 @@ from typing import Any
 import numpy as np
 
 from .capabilities import load_gtsam
-from .pose_math import is_se3, se3_translation_norm
+from .pose_math import is_se3, se3_rotation_angle, se3_translation_norm
 from .settings import LoopSettings
+
+
+def scaled_odom_sigmas(
+    relative_to_prev: np.ndarray,
+    base_sigmas: np.ndarray,
+    reference_step_m: float,
+    reference_angle_rad: float,
+) -> np.ndarray:
+    """Pose3 orders rotation first, followed by translation."""
+    translation = max(se3_translation_norm(relative_to_prev) / reference_step_m, 0.25)
+    rotation = max(translation, se3_rotation_angle(relative_to_prev) / reference_angle_rad)
+    sigmas = base_sigmas.copy()
+    sigmas[:3] *= math.sqrt(rotation)
+    sigmas[3:] *= math.sqrt(translation)
+    return sigmas
 
 
 class PoseGraphBackend:
@@ -20,12 +35,14 @@ class PoseGraphBackend:
         settings: LoopSettings | None = None,
         *,
         reference_step_m: float = 0.5,
+        reference_angle_rad: float = 0.2,
     ) -> None:
         gtsam = load_gtsam()
         cfg = settings or LoopSettings()
         self._gtsam = gtsam
         self.cfg = cfg
         self._ref_step_m = max(1e-3, float(reference_step_m))
+        self._ref_angle_rad = max(0.05, reference_angle_rad)
         self._base_odom_sigmas = np.asarray(
             (*cfg.odom_rot_sigmas_rad, *cfg.odom_trans_sigmas_m), dtype=np.float64
         )
@@ -53,9 +70,10 @@ class PoseGraphBackend:
         return self._gtsam.Pose3(np.asarray(mat, dtype=np.float64))
 
     def _scaled_odom_noise(self, relative_to_prev: np.ndarray) -> Any:
-        step_m = se3_translation_norm(relative_to_prev)
-        scale = math.sqrt(max(step_m / self._ref_step_m, 0.25))
-        return self._gtsam.noiseModel.Diagonal.Sigmas(self._base_odom_sigmas * scale)
+        sigmas = scaled_odom_sigmas(
+            relative_to_prev, self._base_odom_sigmas, self._ref_step_m, self._ref_angle_rad
+        )
+        return self._gtsam.noiseModel.Diagonal.Sigmas(sigmas)
 
     def add_keyframe(self, world_T_body: np.ndarray, *, relative_to_prev: np.ndarray | None) -> int:
         gtsam = self._gtsam

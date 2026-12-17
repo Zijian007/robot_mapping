@@ -25,6 +25,13 @@ def test_default_settings_roundtrip_with_unit_suffixes() -> None:
     assert restored == defaults
 
 
+def test_esti_plane_is_supported() -> None:
+    assert (
+        settings_from_mapping({"lio": {"plane_fit_mode": "esti_plane"}}).lio.plane_fit_mode
+        == "esti_plane"
+    )
+
+
 def test_extends_single_level_and_rejects_chained_inheritance(tmp_path: Path) -> None:
     base = tmp_path / "base.yaml"
     base.write_text("lio:\n  primary_lidar: front\n  blind_m: 0.6\ngrid:\n  max_rays: 4096\n")
@@ -54,6 +61,8 @@ def test_duplicate_yaml_keys_fail_fast(tmp_path: Path) -> None:
     [
         ({"session": {"live_http_port": 8080}}, "unknown mapping setting: session"),
         ({"robot": {"imu_frame_id": "imu"}}, "unknown mapping setting: robot"),
+        ({"lio": {"plane_fit_mode": "svd"}}, "lio.plane_fit_mode"),
+        ({"lio": {"plane_fit_mode": "norm_vector"}}, "lio.plane_fit_mode"),
         ({"lio": {"lidar_ready": 2.0}}, "unknown mapping setting: lio.lidar_ready"),
         ({"grid": {"min_height": 0.1}}, "unknown mapping setting: grid.min_height"),
         ({"grid": {"max_rays": 2048.5}}, "grid.max_rays must be an integer"),

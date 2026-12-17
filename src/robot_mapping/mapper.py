@@ -117,7 +117,7 @@ class Mapper:
         self._started = False
         self._startup_monotonic = time.monotonic()
         self._joints_missing_since: float | None = None
-        self._last_target_stamp = -math.inf
+        self._last_target_ns: int | None = None
         self._last_aux_begin_ns: dict[str, int] = {}
         self._init_acc_sum = np.zeros(3, dtype=np.float64)
         self._init_acc_count = 0
@@ -137,7 +137,7 @@ class Mapper:
             self.map_worker.start()
         self._started = True
 
-    def close(self) -> None:
+    def close(self, *, drain_loops: bool = False) -> None:
         first_error: BaseException | None = None
         if self.map_worker is not None:
             try:
@@ -146,7 +146,7 @@ class Mapper:
                 first_error = exc
         if self.online_map is not None:
             try:
-                self.online_map.stop_loop_worker()
+                self.online_map.stop_loop_worker(drain=drain_loops)
             except BaseException as exc:
                 if first_error is None:
                     first_error = exc
@@ -169,8 +169,8 @@ class Mapper:
     def _imu_window_error(
         self,
         batch: ImuBatch | None,
-        begin_s: float,
-        end_s: float,
+        begin_ns: int,
+        end_ns: int,
     ) -> tuple[np.ndarray, str | None]:
         lio = self.settings.lio
         if not lio.require_imu:
@@ -184,9 +184,9 @@ class Mapper:
             raise ValueError(
                 f"IMU frame {batch.frame_id!r} does not match calibrated {self.imu_frame_id!r}"
             )
-        mask = (batch.timestamps_ns >= round(begin_s * 1e9) - 1000) & (
-            batch.timestamps_ns <= round(end_s * 1e9) + 1000
-        )
+        # Batches may overlap after skipped frames. Consume (last LIO end, end]
+        # exactly once, before converting epoch nanoseconds to floating seconds.
+        mask = (batch.timestamps_ns > begin_ns) & (batch.timestamps_ns <= end_ns)
         stamps_s = batch.timestamps_ns[mask] * 1e-9
         samples = np.column_stack(
             (stamps_s, batch.angular_velocity[mask], batch.linear_acceleration[mask])
@@ -198,8 +198,8 @@ class Mapper:
         tol = 1e-6
         if not np.isfinite(samples).all() or np.any(np.diff(stamps_s) <= 0.0):
             return samples, "IMU 样本非有限或时间戳非严格递增"
-        head = float(stamps_s[0] - begin_s)
-        tail = float(end_s - stamps_s[-1])
+        head = float(stamps_s[0] - begin_ns * 1e-9)
+        tail = float(end_ns * 1e-9 - stamps_s[-1])
         if max(head, tail) > lio.max_imu_boundary_gap_s + tol:
             return (
                 samples,
@@ -307,6 +307,22 @@ class Mapper:
             self.auxiliary_merged_frames += 1
         self.body_removed_total += body_removed
 
+        scan_duration_s = (union_end_ns - union_begin_ns) * 1e-9
+        # 4. Enforce monotonic LiDAR progression and bounded inter-frame gap.
+        if self._last_target_ns is not None:
+            gap_s = (union_end_ns - self._last_target_ns) * 1e-9
+            if gap_s <= 0:
+                raise RuntimeError("LiDAR 时间戳倒退；停止建图并保留当前地图")
+            if lio_cfg.max_lidar_frame_gap_s > 0.0 and gap_s > lio_cfg.max_lidar_frame_gap_s:
+                raise RuntimeError(
+                    f"相邻处理帧时间跨度 {gap_s:.3f}s 超过上限 "
+                    f"{lio_cfg.max_lidar_frame_gap_s:.3f}s，停止建图并保存当前地图"
+                )
+            window_start_ns = self._last_target_ns
+        else:
+            startup_s = max(scan_duration_s, lio_cfg.max_scan_duration_s, 0.1) + 0.02
+            window_start_ns = union_end_ns - round(startup_s * 1e9)
+
         if not merged_chunks:
             self.skip_frame_count += 1
             return StepResult(self.last_status, False, False, body_removed, 0)
@@ -315,7 +331,6 @@ class Mapper:
             merged_chunks[0] if len(merged_chunks) == 1 else np.concatenate(merged_chunks, axis=0)
         )
         target_stamp_s = union_end_ns * 1e-9
-        scan_duration_s = (union_end_ns - union_begin_ns) * 1e-9
         backend_scan = BackendScan(
             points_array=merged_points,
             frame_stamp=target_stamp_s,
@@ -324,35 +339,17 @@ class Mapper:
             dropped_points=dropped_total,
         )
 
-        # 4. Enforce monotonic LiDAR progression and bounded inter-frame gap.
-        if math.isfinite(self._last_target_stamp):
-            if target_stamp_s <= self._last_target_stamp:
-                raise RuntimeError("LiDAR 时间戳倒退；停止建图并保留当前地图")
-            if (
-                lio_cfg.max_lidar_frame_gap_s > 0.0
-                and target_stamp_s - self._last_target_stamp > lio_cfg.max_lidar_frame_gap_s
-            ):
-                raise RuntimeError(
-                    f"相邻处理帧时间跨度 {target_stamp_s - self._last_target_stamp:.3f}s 超过上限 "
-                    f"{lio_cfg.max_lidar_frame_gap_s:.3f}s，停止建图并保存当前地图"
-                )
-            window_start_s = self._last_target_stamp
-        else:
-            window_start_s = (
-                target_stamp_s - max(scan_duration_s, lio_cfg.max_scan_duration_s, 0.1) - 0.02
-            )
-
         prepare_ms = (time.monotonic() - step_started) * 1000.0
         imu_t0 = time.monotonic()
         imu_array, imu_error = self._imu_window_error(
-            frame.imu_batch, window_start_s, target_stamp_s
+            frame.imu_batch, window_start_ns, union_end_ns
         )
         imu_ms = (time.monotonic() - imu_t0) * 1000.0
         if imu_error is not None:
             self.skip_frame_count += 1
             self.last_status = "waiting_for_imu"
             if (
-                math.isfinite(self._last_target_stamp)
+                self._last_target_ns is not None
                 or time.monotonic() - self._startup_monotonic >= lio_cfg.imu_startup_timeout_s
             ):
                 raise RuntimeError(f"IMU 时间覆盖不完整，停止建图并保存已有地图：{imu_error}")
@@ -366,10 +363,11 @@ class Mapper:
 
         if odom["status"] == "initializing" and len(imu_array) > 0:
             valid = imu_array[np.isfinite(imu_array[:, 1:7]).all(axis=1)]
+            valid = valid[np.linalg.norm(valid[:, 4:7], axis=1) >= 1e-6]
             self._init_acc_sum += valid[:, 4:7].sum(axis=0)
             self._init_acc_count += len(valid)
 
-        self._last_target_stamp = target_stamp_s
+        self._last_target_ns = union_end_ns
         self.frame_count += 1
         handle_ms = (time.monotonic() - step_started) * 1000.0
 

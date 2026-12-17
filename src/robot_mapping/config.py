@@ -304,7 +304,7 @@ def validate_settings(settings: MappingSettings) -> None:
     for name in ("min_imu_samples", "match_iterations", "max_match_failures"):
         if getattr(lio, name) < 1:
             raise ValueError(f"lio.{name} must be >= 1")
-    if lio.plane_fit_mode not in {"pca", "svd", "norm_vector"}:
+    if lio.plane_fit_mode not in {"pca", "esti_plane"}:
         raise ValueError(f"unsupported lio.plane_fit_mode: {lio.plane_fit_mode!r}")
 
     body = settings.body_filter
@@ -323,9 +323,9 @@ def validate_settings(settings: MappingSettings) -> None:
     if (
         not math.isfinite(grid.min_height_m)
         or not math.isfinite(grid.max_height_m)
-        or grid.min_height_m > grid.max_height_m
+        or grid.min_height_m >= grid.max_height_m
     ):
-        raise ValueError("grid.min_height_m must be finite and not exceed grid.max_height_m")
+        raise ValueError("grid.min_height_m must be finite and less than grid.max_height_m")
     _check_bounds(
         grid,
         "grid.",

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
+from robot_mapping.config import settings_from_mapping
 from robot_mapping.grid import FREE, OCCUPIED, UNKNOWN, PolarOccupancyGrid2D
 from robot_mapping.settings import GridSettings
 
@@ -85,3 +87,66 @@ def test_dynamic_ghost_cleared_only_by_same_height_layer_penetration() -> None:
     for _ in range(3):
         grid.ingest_rays(clear_ray)
     assert _cell(grid, 1.55, 0.05) == FREE
+
+
+def test_oblique_ray_respects_subcell_offsets_in_both_traversals() -> None:
+    grid = PolarOccupancyGrid2D(GridSettings(resolution_m=0.05))
+    hit = np.array([[0, 0, 0.4, 1.075, 0.425, 0.4]])
+    ray = np.array([[0.001, 0.049, 0.4, 2.001, 0.849, 0.4]])
+    for _ in range(2):
+        grid.ingest_rays(hit)
+    for _ in range(8):
+        grid.ingest_rays(ray)
+    assert _cell(grid, 1.075, 0.425) == OCCUPIED
+    assert _cell(grid, 1.075, 0.475) == FREE
+    assert _cell(grid, 1.575, 0.675) == FREE
+
+
+def test_planar_ray_stops_at_crossed_column_and_skips_corner_contacts() -> None:
+    grid = PolarOccupancyGrid2D(GridSettings(resolution_m=0.05))
+    for _ in range(2):
+        grid.ingest_rays(np.array([[0, 0, 0.2, 1.075, 0.475, 0.2]]))
+    for _ in range(3):
+        grid.ingest_rays(np.array([[0.001, 0.049, 1.4, 2.001, 0.849, 1.4]]))
+    assert _cell(grid, 1.075, 0.475) == OCCUPIED
+    assert _cell(grid, 1.575, 0.675) == UNKNOWN
+    for _ in range(3):
+        grid.ingest_rays(np.array([[0, 0, 1.4, 0.8, 0.8, 1.4]]))
+    assert _cell(grid, 0.525, 0.475) == UNKNOWN
+    assert _cell(grid, 0.525, 0.525) == FREE
+
+
+@pytest.mark.parametrize("descending", [False, True])
+def test_steep_ray_clears_every_crossed_height_layer(descending: bool) -> None:
+    cfg = GridSettings(resolution_m=0.05, min_height_m=0, height_resolution_m=0.1)
+    grid = PolarOccupancyGrid2D(cfg)
+    # A single horizontal cell contains six distinct intermediate returns.
+    hits = np.array([[0, 0, z, 0.075, 0.025, z] for z in np.arange(0.55, 1.1, 0.1)])
+    for _ in range(2):
+        grid.ingest_rays(hits)
+    assert _cell(grid, 0.075, 0.025) == OCCUPIED
+    start, end = [0.015, 0.025, 0.05], [0.135, 0.025, 1.55]
+    ray = np.array([end + start if descending else start + end])
+    for _ in range(5):
+        grid.ingest_rays(ray)
+    assert _cell(grid, 0.075, 0.025) == FREE
+
+
+def test_free_margin_and_partial_top_layer_limit_misses() -> None:
+    cfg = GridSettings(min_height_m=0, max_height_m=1.05, height_resolution_m=0.1)
+    grid = PolarOccupancyGrid2D(cfg)
+    hit = np.array([[0, 0, 1.02, 1.025, 0.025, 1.02]])
+    for _ in range(2):
+        grid.ingest_rays(hit)
+    for _ in range(6):
+        grid.ingest_rays(np.array([[0, 0, 1.02, 1.18, 0.025, 1.02]]))
+        grid.ingest_rays(np.array([[0, 0, 1.07, 2.05, 0.025, 1.07]]))
+    assert _cell(grid, 1.025, 0.025) == OCCUPIED
+
+
+def test_zero_width_height_band_rejected_by_config_and_native() -> None:
+    with pytest.raises(ValueError, match="min_height_m"):
+        settings_from_mapping({"grid": {"min_height_m": 1.0, "max_height_m": 1.0}})
+    grid = PolarOccupancyGrid2D(GridSettings(min_height_m=1, max_height_m=1))
+    with pytest.raises(ValueError, match="invalid polar_grid_update"):
+        grid.ingest_rays(np.array([[0, 0, 1, 1, 0, 1]]))

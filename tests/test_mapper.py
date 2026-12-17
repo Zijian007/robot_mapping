@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -181,5 +182,61 @@ def test_missing_joints_skip_then_abort_on_timeout(tmp_path: Path) -> None:
                     _make_imu(t0, t0 + 200_000_000),
                 )
             )
+    finally:
+        mapper.close()
+
+
+def test_filtered_scans_cannot_hide_lidar_outage() -> None:
+    lio = FakeLio()
+    mapper = Mapper(
+        MappingSettings(lio=LioSettings(max_lidar_frame_gap_s=0.15)),
+        lidar_extrinsics={"front": np.eye(4)},
+        imu_frame_id="imu_front",
+        clock_id="clk",
+        lio=lio,
+        verbose=False,
+    )
+    try:
+        scan = _make_scan("front", 1_000_000_000)
+        mapper.step(SensorFrame(scan, _make_imu(850_000_000, scan.end_ns)))
+        blind = replace(scan, begin_ns=scan.end_ns, xyz=np.zeros_like(scan.xyz))
+        assert not mapper.step(SensorFrame(blind)).processed
+        with pytest.raises(RuntimeError, match="时间跨度 0.200s 超过上限 0.150s"):
+            mapper.step(SensorFrame(replace(blind, begin_ns=blind.end_ns)))
+        assert len(lio.calls) == 1
+    finally:
+        mapper.close()
+
+
+def test_gravity_mean_ignores_zero_acceleration(monkeypatch) -> None:
+    from robot_mapping.pose_math import gravity_aligned_frame
+
+    means = []
+
+    def observe_mean(mean, heading, origin):
+        means.append(mean)
+        return gravity_aligned_frame(mean, heading, origin)
+
+    monkeypatch.setattr("robot_mapping.mapper.gravity_aligned_frame", observe_mean)
+    mapper = Mapper(
+        MappingSettings(),
+        lidar_extrinsics={"front": np.eye(4)},
+        imu_frame_id="imu_front",
+        clock_id="clk",
+        online_map=OnlineMap(),
+        lio=FakeLio(),
+        verbose=False,
+    )
+    try:
+        imu = _make_imu(850_000_000, 1_100_000_000)
+        acc = imu.linear_acceleration.copy()
+        acc[::2] = 0
+        mapper.step(
+            SensorFrame(_make_scan("front", 1_000_000_000), replace(imu, linear_acceleration=acc))
+        )
+        mapper.step(
+            SensorFrame(_make_scan("front", 1_100_000_000), _make_imu(1_100_000_000, 1_200_000_000))
+        )
+        np.testing.assert_allclose(means, [[0, 0, 9.81]])
     finally:
         mapper.close()

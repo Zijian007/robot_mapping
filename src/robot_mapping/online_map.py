@@ -88,7 +88,6 @@ class OnlineMapStats:
 class KeyframeRecord:
     lio_matrix: np.ndarray
     local_points: np.ndarray
-    local_rays: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -195,6 +194,7 @@ class OnlineMap:
         *,
         pose_graph: PoseGraphBackend | None = None,
         loop_align_fn: AlignFunction | None = None,
+        deterministic_loop: bool = False,
     ) -> None:
         self.grid_settings = grid_settings or GridSettings()
         self.online_settings = online_settings or OnlineSettings()
@@ -211,6 +211,9 @@ class OnlineMap:
         self._closed = False
         self._last_ingest_ms = 0.0
         self._projection_timings = {"grid_ms": 0.0, "voxel_ms": 0.0}
+        self._deterministic_loop = deterministic_loop
+        self._keyframe_count = 0
+        self._grid_observation_count = 0
         self._keyframes: list[KeyframeRecord] = []
         self._grid_observations: list[GridObservation] = []
         self._last_grid_stamp: float | None = None
@@ -228,9 +231,13 @@ class OnlineMap:
                 self._pose_graph = PoseGraphBackend(
                     self.online_settings.loop,
                     reference_step_m=max(0.25, self.online_settings.keyframe_dist_m),
+                    reference_angle_rad=max(0.05, self.online_settings.keyframe_angle_rad),
                 )
             self._loop_worker = AsyncLoopWorker(
-                self, self.online_settings.loop, align_fn=loop_align_fn
+                self,
+                self.online_settings.loop,
+                align_fn=loop_align_fn,
+                deterministic=deterministic_loop,
             )
 
     def _make_voxels(self) -> Any:
@@ -251,9 +258,9 @@ class OnlineMap:
         if self._loop_worker is not None:
             self._loop_worker.start()
 
-    def stop_loop_worker(self) -> None:
+    def stop_loop_worker(self, *, drain: bool = False) -> None:
         if self._loop_worker is not None:
-            self._loop_worker.stop()
+            self._loop_worker.stop(drain=drain)
 
     def cancel_pending_loops(self) -> None:
         with self._lock:
@@ -270,18 +277,18 @@ class OnlineMap:
 
     def keyframe_count(self) -> int:
         with self._lock:
-            return len(self._keyframes)
+            return self._keyframe_count
 
     def stats(self) -> OnlineMapStats:
         with self._lock:
             return OnlineMapStats(
-                keyframes=len(self._keyframes),
+                keyframes=self._keyframe_count,
                 voxels=len(self.voxels),
                 occupied_cells=self.grid.occupied_count(),
                 free_cells=self.grid.free_count(),
                 last_ingest_ms=self._last_ingest_ms,
                 loops=len(self._loop_edges),
-                grid_observations=len(self._grid_observations),
+                grid_observations=self._grid_observation_count,
                 removed_voxels=self.voxels.removed_voxels,
             )
 
@@ -302,7 +309,7 @@ class OnlineMap:
         if not is_se3(base_tf):
             raise ValueError("invalid tracking_from_footprint extrinsic")
         with self._lock:
-            if self._keyframes or self._closed:
+            if self._keyframe_count or self._closed:
                 return False
             self._map_from_lio = map_tf.copy()
             self._tracking_from_footprint = base_tf.copy()
@@ -334,7 +341,8 @@ class OnlineMap:
             raise ValueError("non-finite or invalid keyframe pose")
         if stamp is not None and not math.isfinite(stamp):
             raise ValueError("observation stamp must be finite")
-        pts = np.asarray(points, dtype=np.float64)
+        retain = self.online_settings.loop.enabled
+        pts = np.asarray(points, dtype=np.float32 if retain else np.float64)
         if pts.size == 0:
             return False
         if pts.ndim != 2 or pts.shape[1] < 3:
@@ -344,7 +352,7 @@ class OnlineMap:
             return False
         pts.flags.writeable = False
 
-        local_rays = np.asarray(rays, dtype=np.float64)
+        local_rays = np.asarray(rays, dtype=np.float32 if retain else np.float64)
         if local_rays.ndim != 2 or local_rays.shape[1] != 6 or not np.isfinite(local_rays).all():
             raise ValueError("scan_body_rays must be finite (N, 6)")
 
@@ -377,29 +385,35 @@ class OnlineMap:
             if not is_kf and not timed_update:
                 return False
 
-            owned_rays = local_rays.copy()
-            owned_rays.flags.writeable = False
-            node_id = len(self._keyframes)
+            node_id = self._keyframe_count
             if is_kf:
-                self._keyframes.append(KeyframeRecord(lio_from_tracking, pts, owned_rays))
-                self._optimized_poses.append(map_from_tracking)
+                self._keyframe_count += 1
+            if retain:
+                if is_kf:
+                    self._keyframes.append(KeyframeRecord(lio_from_tracking, pts))
+                    self._optimized_poses.append(map_from_tracking)
+                anchor_from_tracking = (
+                    np.eye(4)
+                    if is_kf
+                    else relative_se3(self._keyframes[-1].lio_matrix, lio_from_tracking)
+                )
+                anchor_from_tracking.flags.writeable = False
+                local_rays = local_rays.copy()
+                local_rays.flags.writeable = False
+                self._grid_observations.append(
+                    GridObservation(
+                        len(self._keyframes) - 1, anchor_from_tracking, local_rays, is_kf
+                    )
+                )
             self._projection_timings = _project_observation(
                 self.voxels,
                 self.grid,
                 pts if is_kf else None,
                 map_from_tracking,
                 self._tracking_from_footprint,
-                owned_rays,
+                local_rays,
             )
-            anchor_from_tracking = (
-                np.eye(4, dtype=np.float64)
-                if is_kf
-                else relative_se3(self._keyframes[-1].lio_matrix, lio_from_tracking)
-            )
-            anchor_from_tracking.flags.writeable = False
-            self._grid_observations.append(
-                GridObservation(len(self._keyframes) - 1, anchor_from_tracking, owned_rays, is_kf)
-            )
+            self._grid_observation_count += 1
             self._last_grid_stamp = stamp
             self._version += 1
             self._last_ingest_ms = (time.perf_counter() - started_at) * 1000.0
@@ -458,7 +472,14 @@ class OnlineMap:
 
             graph = self._pose_graph
             try:
-                for kf_idx in range(graph.size, kf_count):
+                # Ingestion may already have passed this query. Keep
+                # the iSAM2 update sequence independent of thread scheduling.
+                graph_end = kf_count
+                if self._deterministic_loop:
+                    last_query = max((edge.query_id for edge in self._loop_edges), default=-1)
+                    graph_end = max(last_query, match.query_id) + 1
+                rebuilding = graph.size == 0
+                for kf_idx in range(graph.size, graph_end):
                     if kf_idx % 16 == 0 and not self._match_current(match):
                         graph.reset()
                         return False
@@ -470,8 +491,14 @@ class OnlineMap:
                         )
                     )
                     graph.add_keyframe(initial_poses[kf_idx], relative_to_prev=rel)
+                if rebuilding:
+                    for edge in self._loop_edges:
+                        graph.add_loop(edge.match_id, edge.query_id, edge.T_match_query)
                 graph.add_loop(match.match_id, match.query_id, match.T_match_query)
                 optimized_poses = graph.optimized_matrices()
+                for idx in range(graph_end, kf_count):
+                    rel = relative_se3(keyframes[idx - 1].lio_matrix, keyframes[idx].lio_matrix)
+                    optimized_poses.append(optimized_poses[-1] @ rel)
 
                 voxels = self._make_voxels()
                 grid = self._make_grid()
@@ -494,6 +521,12 @@ class OnlineMap:
                             self.voxels = voxels
                             self.grid = grid
                             self._optimized_poses = optimized_poses
+                            latest = grid_observations[-1]
+                            self._latest_map_from_footprint = (
+                                optimized_poses[latest.anchor_id]
+                                @ latest.anchor_from_tracking
+                                @ tracking_from_footprint
+                            )
                             self._loop_edges.append(match)
                             self._pose_revision += 1
                             self._version += 1
@@ -535,7 +568,7 @@ class OnlineMap:
         """Close further ingress and return an immutable snapshot, or None if no keyframes exist."""
         with self._lock:
             self._closed = True
-            if not self._keyframes:
+            if not self._keyframe_count:
                 return None
             return MapSnapshot(
                 version=self._version,

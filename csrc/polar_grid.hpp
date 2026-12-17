@@ -44,16 +44,30 @@ inline I grid_coordinate(double value) {
   return result;
 }
 
-inline I floor_div(I a, I b) {
-  const I q = a / b;
-  return q - ((a % b) < 0);
-}
+// Distance along a unit ray to the next face. Stationary axes never advance.
+struct DdaAxis {
+  I cell, step;
+  double next, delta;
 
-inline double free_until_fraction(double distance, double max_range, double margin) {
-  if (distance > max_range || margin <= 0.0)
-    return 1.0;
-  return 1.0 - margin / distance;
-}
+  DdaAxis(I index, double origin, double direction, double base, double pitch)
+      : cell(index), step((direction > 0) - (direction < 0)),
+        next(std::numeric_limits<double>::infinity()), delta(next) {
+    if (step != 0) {
+      const double face = base + (cell + (step > 0)) * pitch;
+      next = std::max(0.0, (face - origin) / direction);
+      delta = pitch / std::abs(direction);
+    }
+  }
+
+  void advance(double t) {
+    if (next <= t) {
+      cell += step;
+      next += delta;
+    }
+  }
+};
+
+constexpr double kMinChord = 1e-9;
 
 // Cluster deskewed ray origins into distinct sensor heads within one scan
 // (e.g. front vs back LiDAR > 0.35 m apart, while deskewed motion of one sensor
@@ -83,9 +97,9 @@ struct RayGroupHash {
 };
 
 struct HeightBeam {
-  I row0, col0, row1, col1;
-  double z0, z1;
-  double free_until;
+  double ox, oy, oz, dx, dy, dz;
+  I row0, col0, layer0;
+  double t_free_end;
 };
 
 struct PolarBeam {
@@ -114,14 +128,14 @@ inline void polar_grid_update(Floats rays, Scores scores, GridValues values, Sco
                    max_range, free_radius, planar_max_range, polar_closest_margin, free_end_margin})
     if (!std::isfinite(v))
       throw std::invalid_argument("non-finite grid configuration");
-  if (resolution <= 0.0 || height_resolution <= 0.0 || max_height < min_height ||
+  if (resolution <= 0.0 || height_resolution <= 0.0 || max_height <= min_height ||
       max_range <= 0.0 || max_rays < 1 || planar_max_range <= 0.0 || planar_min_observations < 1 ||
       planar_min_observations > 127 || polar_bins < 8 || polar_bins > 3600 ||
       polar_closest_margin < 0.0 || free_end_margin < 0.0 || free_end_margin > 1.0)
     throw std::invalid_argument("invalid polar_grid_update parameters");
 
   const I height = scores.shape(0), width = scores.shape(1), depth = scores.shape(2);
-  if (width > std::numeric_limits<I>::max() / height / depth)
+  if (height <= 0 || width <= 0 || width > std::numeric_limits<I>::max() / height / depth)
     throw std::invalid_argument("grid dimensions exceed supported range");
 
   auto r = rays.unchecked<2>();
@@ -207,17 +221,20 @@ inline void polar_grid_update(Floats rays, Scores scores, GridValues values, Sco
                                                       : static_cast<I>(k * spacing);
     const py::ssize_t i = ordered[static_cast<std::size_t>(idx)].second.first;
     const double dist = ordered[static_cast<std::size_t>(idx)].second.second;
-    const double scale = std::min(1.0, max_range / dist);
-    const double x = r(i, 0) + (r(i, 3) - r(i, 0)) * scale;
-    const double y = r(i, 1) + (r(i, 4) - r(i, 1)) * scale;
-    const double z = r(i, 2) + (r(i, 5) - r(i, 2)) * scale;
-    height_beams.push_back({row_of(r(i, 1)), col_of(r(i, 0)), row_of(y), col_of(x), r(i, 2), z,
-                            free_until_fraction(dist, max_range, free_end_margin)});
+    const double end = std::min(max_range, dist - free_end_margin);
+    if (end <= kMinChord)
+      continue;
+    const double ox = r(i, 0), oy = r(i, 1), oz = r(i, 2);
+    I layer = grid_coordinate((oz - min_height) / height_resolution);
+    if (oz == max_height)
+      layer = std::min(layer, depth - 1);
+    height_beams.push_back({ox, oy, oz, (r(i, 3) - ox) / dist, (r(i, 4) - oy) / dist,
+                            (r(i, 5) - oz) / dist, row_of(oy), col_of(ox), layer, end});
   }
 
   std::vector<std::uint64_t> seen_layer(static_cast<std::size_t>(total_layers / 64 + 1), 0);
   std::vector<std::uint64_t> dirty_bits(static_cast<std::size_t>(columns / 64 + 1), 0);
-  std::vector<std::uint64_t> hit_cols(static_cast<std::size_t>(columns / 64 + 1), 0);
+  std::vector<std::uint64_t> blocked_cols(static_cast<std::size_t>(columns / 64 + 1), 0);
   std::vector<I> dirty;
   dirty.reserve(4096);
 
@@ -250,62 +267,76 @@ inline void polar_grid_update(Floats rays, Scores scores, GridValues values, Sco
     if (mark_bit(seen_layer, key)) {
       score[key] = static_cast<std::int8_t>(std::min<int>(score[key] + score_hit, score_max));
       const I col = key / depth;
-      mark_bit(hit_cols, col);
+      mark_bit(blocked_cols, col);
       pcount[col] = 0;
       touch(col);
     }
   }
 
-  // 2. Apply 3D height-binned miss traversal.
-  for (const auto& beam : height_beams) {
-    const I dr = beam.row1 - beam.row0, dc = beam.col1 - beam.col0;
-    const I steps = std::max(std::abs(dr), std::abs(dc));
-    for (I k = 1; k < steps; ++k) {
-      if (double(k) / double(steps) >= beam.free_until)
-        break;
-      const I row = beam.row0 + floor_div(k * dr + steps / 2, steps);
-      const I col = beam.col0 + floor_div(k * dc + steps / 2, steps);
-      const double alt = beam.z0 + (double(k) / double(steps)) * (beam.z1 - beam.z0);
-      if (alt < min_height || alt > max_height || row < 0 || row >= height || col < 0 ||
-          col >= width)
-        continue;
-      const I layer = std::min(floor_index((alt - min_height) / height_resolution), depth - 1);
-      const I key = (row * width + col) * depth + layer;
-      if (mark_bit(seen_layer, key)) {
-        score[key] = static_cast<std::int8_t>(std::max<int>(score[key] - score_miss, score_min));
-        touch(key / depth);
+  // 2. Clip chords to the physical height band, including a partial top layer.
+  for (const auto& b : height_beams) {
+    double start = 0.0, end = b.t_free_end;
+    const bool inside = b.oz >= min_height && b.oz <= max_height;
+    if (b.dz != 0.0) {
+      const double lo = (min_height - b.oz) / b.dz, hi = (max_height - b.oz) / b.dz;
+      start = std::max(start, std::min(lo, hi));
+      end = std::min(end, std::max(lo, hi));
+    } else if (!inside) {
+      continue;
+    }
+    if (end - start <= kMinChord)
+      continue;
+    DdaAxis x(b.col0, b.ox, b.dx, origin_x, resolution);
+    DdaAxis y(b.row0, b.oy, b.dy, origin_y, resolution);
+    DdaAxis z(b.layer0, b.oz, b.dz, min_height, height_resolution);
+    double enter = 0.0;
+    while (true) {
+      const double exit = std::min({x.next, y.next, z.next, end});
+      const bool origin_voxel =
+          inside && x.cell == b.col0 && y.cell == b.row0 && z.cell == b.layer0;
+      if (!origin_voxel && exit - std::max(start, enter) > kMinChord &&
+          x.cell >= 0 && x.cell < width && y.cell >= 0 && y.cell < height &&
+          z.cell >= 0 && z.cell < depth) {
+        const I key = (y.cell * width + x.cell) * depth + z.cell;
+        if (mark_bit(seen_layer, key)) {
+          score[key] = static_cast<std::int8_t>(std::max<int>(score[key] - score_miss, score_min));
+          touch(key / depth);
+        }
       }
+      if (exit >= end)
+        break;
+      x.advance(exit);
+      y.advance(exit);
+      z.advance(exit);
+      enter = exit;
     }
   }
 
   // 3. Apply polar-sector planar visibility clearing (bounded to traversed rays only).
   std::vector<std::uint64_t> planar_seen(static_cast<std::size_t>(columns / 64 + 1), 0);
-  std::unordered_map<I, bool> blocked_cache;
-  blocked_cache.reserve(4096);
+  // Cache both outcomes in the column bitsets. Only a representative ray
+  // per cell pair is needed, but traverse its actual continuous segment.
   auto is_blocked = [&](I col) -> bool {
-    const auto it = blocked_cache.find(col);
-    if (it != blocked_cache.end())
-      return it->second;
-    const bool blk = test_bit(hit_cols, col) || has_positive_layer(col);
-    blocked_cache.emplace(col, blk);
-    return blk;
+    if (test_bit(blocked_cols, col))
+      return true;
+    if (test_bit(planar_seen, col) || !has_positive_layer(col))
+      return false;
+    mark_bit(blocked_cols, col);
+    return true;
   };
-
   std::unordered_set<std::uint64_t> seen_segments;
   seen_segments.reserve(polar_beams.size());
   for (const auto& beam : polar_beams) {
     const double limit = sector_nearest.at(beam.sector_key);
-    double ex = beam.ex, ey = beam.ey;
-    if (beam.planar > limit + polar_closest_margin) {
-      const double ratio = limit / beam.planar;
-      ex = beam.ox + (beam.ex - beam.ox) * ratio;
-      ey = beam.oy + (beam.ey - beam.oy) * ratio;
-    }
-    const double pdist = std::hypot(ex - beam.ox, ey - beam.oy);
-    const double scale = std::min(1.0, planar_max_range / pdist);
-    ex = beam.ox + (ex - beam.ox) * scale;
-    ey = beam.oy + (ey - beam.oy) * scale;
+    const double end = std::min(planar_max_range,
+                                beam.planar > limit + polar_closest_margin ? limit : beam.planar);
+    const double dx = (beam.ex - beam.ox) / beam.planar;
+    const double dy = (beam.ey - beam.oy) / beam.planar;
+    const double ex = end == beam.planar ? beam.ex : beam.ox + dx * end;
+    const double ey = end == beam.planar ? beam.ey : beam.oy + dy * end;
     const I row0 = row_of(beam.oy), col0 = col_of(beam.ox), row1 = row_of(ey), col1 = col_of(ex);
+    if (row0 == row1 && col0 == col1)
+      continue;
     const std::uint64_t seg_hash =
         ((static_cast<std::uint64_t>(static_cast<std::uint16_t>(row0)) << 48) |
          (static_cast<std::uint64_t>(static_cast<std::uint16_t>(col0)) << 32) |
@@ -314,21 +345,27 @@ inline void polar_grid_update(Floats rays, Scores scores, GridValues values, Sco
     if (row0 >= 0 && row0 < 65536 && col0 >= 0 && col0 < 65536 && row1 >= 0 && row1 < 65536 &&
         col1 >= 0 && col1 < 65536 && !seen_segments.insert(seg_hash).second)
       continue;
-    const I dr = row1 - row0, dc = col1 - col0;
-    const I steps = std::max(std::abs(dr), std::abs(dc));
-    for (I k = 1; k < steps; ++k) {
-      const I row = row0 + floor_div(k * dr + steps / 2, steps);
-      const I col = col0 + floor_div(k * dc + steps / 2, steps);
-      if (row < 0 || row >= height || col < 0 || col >= width)
-        continue;
-      const I column = row * width + col;
-      if (is_blocked(column))
+    DdaAxis x(col0, beam.ox, dx, origin_x, resolution);
+    DdaAxis y(row0, beam.oy, dy, origin_y, resolution);
+    double enter = std::min(x.next, y.next);  // Skip the sensor cell.
+    while (enter < end) {
+      x.advance(enter);
+      y.advance(enter);
+      if (x.cell == col1 && y.cell == row1)
         break;
-      if (mark_bit(planar_seen, column)) {
-        pcount[column] =
-            static_cast<std::int8_t>(std::min<I>(pcount[column] + 1, planar_min_observations));
-        touch(column);
+      const double exit = std::min({x.next, y.next, end});
+      if (exit - enter > kMinChord && x.cell >= 0 && x.cell < width &&
+          y.cell >= 0 && y.cell < height) {
+        const I column = y.cell * width + x.cell;
+        if (is_blocked(column))
+          break;
+        if (mark_bit(planar_seen, column)) {
+          pcount[column] =
+              static_cast<std::int8_t>(std::min<I>(pcount[column] + 1, planar_min_observations));
+          touch(column);
+        }
       }
+      enter = exit;
     }
   }
 
@@ -368,7 +405,7 @@ inline void polar_grid_update(Floats rays, Scores scores, GridValues values, Sco
         const I column = row * width + col;
         if (value[column] != -1)
           continue;
-        if (!test_bit(hit_cols, column) && !has_positive_layer(column))
+        if (!test_bit(blocked_cols, column) && !has_positive_layer(column))
           value[column] = 0;
       }
     }

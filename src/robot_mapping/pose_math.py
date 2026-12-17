@@ -37,14 +37,25 @@ def gravity_aligned_frame(
     return mat
 
 
-def is_se3(mat: np.ndarray) -> bool:
+def is_se3(mat: np.ndarray, *, norm_tolerances: tuple[float, float] | None = None) -> bool:
+    """Optionally bound rotation and homogeneous row errors by norm instead of elementwise."""
     m = np.asarray(mat)
+    if m.shape != (4, 4) or not np.isfinite(m).all():
+        return False
+    rotation = m[:3, :3]
+    gram = rotation.T @ rotation
+    determinant = np.linalg.det(rotation)
+    if norm_tolerances is not None:
+        rotation_tol, row_tol = norm_tolerances
+        return bool(
+            np.linalg.norm(gram - np.eye(3)) <= rotation_tol
+            and abs(determinant - 1.0) <= rotation_tol
+            and np.linalg.norm(m[3] - [0, 0, 0, 1]) <= row_tol
+        )
     return (
-        m.shape == (4, 4)
-        and bool(np.isfinite(m).all())
-        and bool(np.allclose(m[3], [0, 0, 0, 1], atol=1e-5))
-        and bool(np.allclose(m[:3, :3].T @ m[:3, :3], np.eye(3), atol=1e-4))
-        and bool(np.isclose(np.linalg.det(m[:3, :3]), 1.0, atol=1e-4))
+        bool(np.allclose(m[3], [0, 0, 0, 1], atol=1e-5))
+        and bool(np.allclose(gram, np.eye(3), atol=1e-4))
+        and bool(np.isclose(determinant, 1.0, atol=1e-4))
     )
 
 

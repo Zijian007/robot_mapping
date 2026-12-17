@@ -5,11 +5,12 @@ from __future__ import annotations
 import threading
 
 import numpy as np
+import pytest
 
 from robot_mapping.capabilities import gtsam_available
-from robot_mapping.loop_closure import select_spatially_thinned_candidates
+from robot_mapping.loop_closure import LoopMatch, select_spatially_thinned_candidates
 from robot_mapping.online_map import MapIngestWorker, OnlineMap, SE3Pose
-from robot_mapping.pose_graph import PoseGraphBackend
+from robot_mapping.pose_graph import PoseGraphBackend, scaled_odom_sigmas
 from robot_mapping.pose_math import relative_se3
 from robot_mapping.settings import GridSettings, LoopSettings, OnlineSettings
 
@@ -77,7 +78,7 @@ def test_candidate_spatial_thinning_keeps_distinct_clusters() -> None:
 
 def test_loop_closure_rebuilds_map_and_catches_up_concurrent_observations() -> None:
     if not gtsam_available():
-        return
+        pytest.skip("requires gtsam")
     loop_cfg = LoopSettings(
         enabled=True,
         min_keyframe_gap=4,
@@ -122,3 +123,161 @@ def test_loop_closure_rebuilds_map_and_catches_up_concurrent_observations() -> N
         assert relative_se3(np.eye(4), snap.map_from_lio).shape == (4, 4)
     finally:
         online_map.stop_loop_worker()
+
+
+def _translation(x):
+    pose = np.eye(4)
+    pose[0, 3] = x
+    return pose
+
+
+class TranslationGraph:
+    """Integrate odometry from scratch, replacing positions at exact loop constraints."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.odometry = []
+        self.edges = []
+
+    @property
+    def size(self):
+        return len(self.odometry)
+
+    def add_keyframe(self, pose, *, relative_to_prev):
+        self.odometry.append(pose if relative_to_prev is None else relative_to_prev)
+
+    def add_loop(self, i, j, transform):
+        self.edges.append((i, j, transform))
+        if j == 2:
+            raise RuntimeError("interrupted graph update")
+
+    def optimized_matrices(self):
+        poses = []
+        for step in self.odometry:
+            poses.append(poses[-1] @ step if poses else step)
+        for i, j, transform in self.edges:
+            poses[j] = poses[i] @ transform
+        return poses
+
+
+def _ingest(online_map, x, stamp):
+    points = np.array([[1, 0, 0.5], [1, 1, 0.5], [1, -1, 0.5]])
+    return online_map.ingest_local_points(
+        SE3Pose((x, 0, 0), (0, 0, 0, 1)),
+        points,
+        rays=np.column_stack((np.zeros_like(points), points)),
+        stamp=stamp,
+    )
+
+
+def test_graph_reset_restores_accepted_edges_and_latest_anchored_footprint() -> None:
+    graph = TranslationGraph()
+    online = OnlineMap(
+        online_settings=OnlineSettings(loop=LoopSettings(enabled=True)),
+        pose_graph=graph,
+        loop_align_fn=lambda *_: pytest.fail("unexpected registration"),
+    )
+    online.set_map_alignment(np.eye(4), tracking_from_footprint=_translation(0.25))
+    for i in range(4):
+        assert _ingest(online, float(i), i)
+    assert not _ingest(online, 3.1, 4)
+
+    def edge(i, j, x):
+        return LoopMatch(j, i, _translation(x), 0.5, 0, 1, 0, online.loop_snapshot().pose_revision)
+
+    assert online.accept_loop(edge(0, 1, 0.5))
+    with pytest.raises(RuntimeError, match="interrupted graph update"):
+        online.accept_loop(edge(0, 2, 1.5))
+    assert graph.size == 0 and online.stats().loops == 1
+    assert online.accept_loop(edge(1, 3, 1.5))
+    assert online.stats().loops == 2
+    poses = online.loop_snapshot().poses
+    np.testing.assert_allclose(poses[1], _translation(0.5))
+    np.testing.assert_allclose(poses[3], _translation(2.0))
+    np.testing.assert_allclose(online.latest_footprint_pose(), _translation(2.35))
+
+
+def test_deterministic_drain_processes_dense_backlog_in_order() -> None:
+    checked = []
+
+    def align(source, target, init, **kwargs):
+        checked.append(float(source[0, 0]))
+        return init, False, 0.0
+
+    loop = LoopSettings(enabled=True, min_keyframe_gap=1, min_points=3, min_candidate_spacing_m=2)
+    online = OnlineMap(
+        online_settings=OnlineSettings(keyframe_dist_m=0.01, loop=loop),
+        pose_graph=TranslationGraph(),
+        loop_align_fn=align,
+        deterministic_loop=True,
+    )
+    for i in range(70):
+        points = np.full((3, 3), i + 1.0)
+        assert online.ingest_local_points(
+            SE3Pose((i * 0.02, 0, 0), (0, 0, 0, 1)), points, rays=np.empty((0, 6))
+        )
+    online.start_loop_worker()
+    online.stop_loop_worker(drain=True)
+    assert online.loop_error is None
+    assert checked == list(range(2, 71))
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_only_loop_maps_retain_compact_measurements(enabled) -> None:
+    online = OnlineMap(
+        online_settings=OnlineSettings(loop=LoopSettings(enabled=enabled)),
+        pose_graph=TranslationGraph(),
+        loop_align_fn=lambda *_: pytest.fail("unexpected registration"),
+    )
+    for i in range(5):
+        assert _ingest(online, float(i), i)
+    assert online.stats().grid_observations == online.keyframe_count() == 5
+    np.testing.assert_allclose(online.latest_footprint_pose(), _translation(4))
+    if enabled:
+        assert len(online._grid_observations) == 5
+        assert all(obs.local_rays.dtype == np.float32 for obs in online._grid_observations)
+        assert all(cloud.dtype == np.float32 for cloud in online.loop_snapshot().clouds)
+    else:
+        assert not online._grid_observations and not online._keyframes
+        assert len(online.export_snapshot().points) > 0
+
+
+def test_pure_rotation_scales_rotation_noise_independently() -> None:
+    angle = 0.2
+    pose = np.eye(4)
+    c, s = np.cos(angle), np.sin(angle)
+    pose[:2, :2] = [[c, -s], [s, c]]
+    sigmas = scaled_odom_sigmas(pose, np.ones(6), 0.5, angle)
+    np.testing.assert_allclose(sigmas, [1, 1, 1, 0.5, 0.5, 0.5])
+
+
+def test_drain_timeout_cancels_inflight_and_pending_queries() -> None:
+    entered, release = threading.Event(), threading.Event()
+
+    def align(*args, **kwargs):
+        entered.set()
+        assert release.wait(2)
+        return np.eye(4), True, 0.0
+
+    loop = LoopSettings(enabled=True, min_keyframe_gap=1, min_points=3)
+    online = OnlineMap(
+        online_settings=OnlineSettings(loop=loop),
+        pose_graph=TranslationGraph(),
+        loop_align_fn=align,
+        deterministic_loop=True,
+    )
+    for i in range(3):
+        _ingest(online, float(i), i)
+    online.start_loop_worker()
+    worker = online._loop_worker
+    try:
+        assert entered.wait(2)
+        with pytest.raises(TimeoutError):
+            worker.stop(drain=True, timeout=0)
+    finally:
+        release.set()
+        online.stop_loop_worker(drain=True)
+    assert worker.attempts == 1 and online.stats().loops == 0
+    assert online.loop_error is None
