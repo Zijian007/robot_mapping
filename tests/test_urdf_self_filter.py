@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import math
-import os
 from pathlib import Path
 
 import numpy as np
 import pytest
-import yaml
 
 from robot_mapping.capabilities import kernels
 
@@ -71,29 +69,23 @@ def test_tight_obb_does_not_over_inflate_when_rotated_and_base_link_stays_unpadd
     np.testing.assert_allclose(kept[:, :3], [[0.31, 0.0, 0.0], [0.55, 0.20, 0.5]], atol=1e-5)
 
 
-def test_real_g2_robot_model_loads_stl_meshes_and_gripper_envelopes() -> None:
-    ws = Path(os.environ.get("AGI_WS") or Path(__file__).resolve().parents[2])
-    model_yaml = ws / "assets/robot_models/g2_t2_crs/model.yaml"
-    if not model_yaml.is_file():
-        pytest.skip("G2 shared assets not present on this machine")
-    manifest = yaml.safe_load(model_yaml.read_text(encoding="utf-8"))
-    pkg_path = model_yaml.parent / manifest["package_path"]
-    assert set(manifest["variants"]) == {
-        "base",
-        "base_basket",
-        "omnipicker",
-        "omnipicker_basket",
-        "umi",
-        "umi_basket",
-    }
-    for vname, variant in manifest["variants"].items():
-        urdf_path = model_yaml.parent / variant["urdf_file"]
-        gripper_cfg = manifest["grippers"][variant["gripper"]]
-        envelopes = [
-            (e["link"], e["center_m"], e["half_extents_m"])
-            for e in gripper_cfg.get("self_filter_envelopes", [])
-        ]
-        fk = kernels.UrdfSelfFilterKinematics(str(urdf_path), str(pkg_path), 0.04, envelopes)
-        assert fk.bound_count >= len(envelopes) + 10, f"variant {vname} bound count too small"
-        zero_joints = {name: 0.0 for name in fk.required_joints}
-        assert fk.missing_joints(zero_joints) == []
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        '<box size="0 1 1"/>',
+        '<sphere radius="-1"/>',
+        '<cylinder radius="1" length="0"/>',
+        '<cylinder radius="-1" length="1"/>',
+        '<mesh filename="arm.stl" scale="1 -1 1"/>',
+        '<mesh filename="flat.stl"/>',
+    ],
+)
+def test_invalid_collision_dimensions(tmp_path, geometry):
+    (tmp_path / "flat.stl").write_text("vertex 0 0 0\nvertex 1 0 0\nvertex 1 1 0\n")
+    path = tmp_path / "bad.urdf"
+    path.write_text(
+        f'<robot><link name="base_link"><collision><geometry>{geometry}'
+        "</geometry></collision></link></robot>"
+    )
+    with pytest.raises(ValueError, match="positive"):
+        kernels.UrdfSelfFilterKinematics(str(path), str(tmp_path), 0.04, [])

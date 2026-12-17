@@ -1,6 +1,6 @@
 # robot_mapping
 
-纯通用雷达惯性建图算法包（零机型硬编码、零设备 SDK/HAL 依赖）：C++17 `_ray_native` 提供 URDF 关节角正运动学紧凑有向盒（OBB）自过滤、单遍局部脏列更新 Polar 2D 射线占用栅格与精确 3D Amanatides-Woo DDA 弦长体素残影清理；C++ FAST-LIO2 负责激光惯性里程计与运动去畸变；可选 FastVGICP / GTSAM 负责后台空间抽稀回环与间距自适应位姿图优化。
+纯通用雷达惯性建图算法包（零机型硬编码、运行期零设备 SDK/HAL 依赖）：C++17 `_ray_native` 在编译期复用 `robot_hal` 的零 GDK 纯头文件 URDF 几何核心（运行期无 HAL/GDK 导入或动态库链接），提供 URDF 关节角正运动学紧凑有向盒（OBB）自过滤、单遍局部脏列更新 Polar 2D 射线占用栅格与精确 3D Amanatides-Woo DDA 弦长体素残影清理；C++ FAST-LIO2 负责激光惯性里程计与运动去畸变；可选 FastVGICP / GTSAM 负责后台空间抽稀回环与间距自适应位姿图优化。
 
 开发规范见 [代码规范](docs/code-style.md)，架构分工见 [架构说明](docs/architecture.md)，栅格与体素证据规则见 [栅格与点云清理](docs/mapping.md)。
 
